@@ -51,12 +51,22 @@ Usare **un solo processo worker**, senza `--reload` quando si controlla l'hardwa
 - `pan()` e `tilt()` ricevono una **velocità normalizzata tra -1 e +1**, mai un angolo. Valori non finiti o fuori intervallo vengono rifiutati. `center()` disabilita il PWM, non posiziona il servo.
 - La dashboard invia indice **e versione** dell'elenco. Se l'elenco è cambiato o è scaduto, la selezione viene rifiutata, la gimbal fermata e viene richiesto di selezionare di nuovo.
 - Il bersaglio viene associato per classe, distanza e variazione di dimensione. Se due candidati sono troppo simili, il sistema si ferma anziché scegliere arbitrariamente. Non è un identificatore biometrico o una garanzia d'identità durante occlusioni/incroci.
-- Controllo proporzionale a 50 Hz, velocità massima 0,10, accelerazione limitata, isteresi centrale (6% ingresso / 9% uscita del semiasse).
-- Ogni nuova detection autorizza **al massimo 180 ms** di movimento. Poi il servo torna al neutro finché non arriva un'altra osservazione valida. Questo riduce sovracorrezioni e impedisce il mantenimento indefinito del comando quando YOLO si arresta.
+- Il controllore verifica le scadenze ogni 5 ms nominali. Il pan usa impulsi calibrati da 20 a 35 ms, il tilt da 100 ms. Entrambi possono fermarsi prima se il soggetto raggiunge o attraversa il centro.
+- Dopo il centraggio orizzontale, il pan resta fermo entro il 14% della semilarghezza (circa 67 pixel a 960 px). Per una deriva moderata oltre questa soglia servono più immagini coerenti per almeno 160 ms. Uno spostamento oltre il 25% può ottenere una correzione dopo due osservazioni coerenti.
 - La freschezza è misurata dall'acquisizione del frame, includendo il tempo d'inferenza. STOP e comandi vengono serializzati; dopo la risposta STOP non vengono emessi nuovi movimenti senza un'altra selezione.
-- `LOST` ferma subito gli assi. Una breve riacquisizione è ammessa entro 1 secondo dall'ultima osservazione valida; oltre serve una nuova selezione.
+- `LOST` ferma subito gli assi. Il riaggancio è ammesso entro tre secondi dalla prima perdita.
 - `PAN_DIRECTION=-1` mantiene il verso del codice precedente. Invertire a `1` se il movimento allontana il bersaglio dal centro.
-- `TRACK_TILT_ENABLED=0` per impostazione predefinita. Abilitare il TILT solo dopo aver calibrato neutro e verso con `TILT_DIRECTION` e verificato la corsa libera del montaggio.
+- Per il montaggio calibrato di Ingenuity, `TRACK_TILT_ENABLED=1` e `TRACK_FACE_ENABLED=1` sono i valori predefiniti. I valori già presenti nel file `.env` o nel servizio hanno precedenza. Su un montaggio diverso si può disabilitare il tilt durante la calibrazione.
+
+Tra due inferenze, la camera cerca un piccolo dettaglio del volto o dell'oggetto
+selezionato nei fotogrammi puliti. Usa un ritaglio a metà risoluzione e verifica
+che il risultato sia distinto dal secondo candidato. Ogni inferenza rinnova il
+riferimento. La finestra massima è di 600 ms e il controllore accetta un punto
+intermedio vecchio al massimo 120 ms. Con poco contrasto o una corrispondenza
+incerta rimangono disponibili le osservazioni YOLO e del rilevatore di volti.
+Per oggetti in moto, due centri consecutivi permettono anche di associare una
+nuova detection poco oltre il limite usuale di 180 px, fino a 270 px, se
+posizione, classe e dimensioni sono coerenti e il candidato è univoco.
 
 Questi servo non forniscono posizione assoluta: il software non può conoscere i finecorsa o il numero di giri dei cavi senza sensori aggiuntivi. I limiti temporali software non sostituiscono un arresto hardware in caso di processo bloccato, guasto I²C o alimentazione anomala.
 
@@ -66,7 +76,7 @@ Questi servo non forniscono posizione assoluta: il software non può conoscere i
 2. Eseguire `python test_neutral.py`: entrambi gli assi devono restare fermi. Regolare i neutri prima di procedere.
 3. Avviare il server, accedere e selezionare un oggetto isolato. Verificare il verso PAN con il bersaglio poco fuori centro.
 4. Premere STOP: conferma `IDLE` e assi fermi. Nascondere il bersaglio: deve comparire `LOST` e cessare il movimento.
-5. Valutare oscillazioni e tempo d'inferenza; solo dopo abilitare eventualmente il TILT. Non aumentare velocità e durata degli impulsi prima di aver misurato il comportamento reale.
+5. Selezionare una persona e muoversi in diagonale. Verificare che pan e tilt riportino il volto verso il centro. Restare fermi e controllare che il pan mantenga la posizione. Ripetere con un oggetto che attraversa lateralmente l'inquadratura.
 
 I file `test_*.py` alla radice e in `tests/` sono **prove manuali**, eseguibili esplicitamente e protette dal guard `__main__`. `test_pan_tracking.py` usa lo stesso controllore del server; non eseguirlo insieme al server. Le copie `.bak`, `.backup` e `.before-*` sono storiche e non vengono importate. `tracking_phase1.patch` è una proposta storica già superata, non una patch da applicare al codice attuale.
 
@@ -84,6 +94,10 @@ La suite predefinita è `tests/unit/`: camera, modello e gimbal simulati, autent
 
 Documentazione di riferimento: [Picamera2](https://datasheets.raspberrypi.com/camera/picamera2-manual.pdf), [Ultralytics predict](https://docs.ultralytics.com/modes/predict/), [export NCNN](https://docs.ultralytics.com/modes/export/), [FastAPI lifespan](https://fastapi.tiangolo.com/advanced/events/).
 
+
+## Cronologia delle tarature
+
+Le sezioni seguenti documentano le versioni precedenti del controllore. I valori correnti e la procedura di prova si trovano sopra, in **Tracking gimbal**.
 
 ### Calibrazione hardware verificata il 8 novembre 2026
 

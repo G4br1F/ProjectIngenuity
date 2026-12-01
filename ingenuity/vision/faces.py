@@ -6,7 +6,7 @@ import os
 class FaceLocator:
     def __init__(self, cv2):
         self.cv2 = cv2
-        self.enabled = os.getenv('TRACK_FACE_ENABLED', '0') == '1'
+        self.enabled = os.getenv('TRACK_FACE_ENABLED', '1') == '1'
         self.error = None
         self.detector = None
         if not self.enabled:

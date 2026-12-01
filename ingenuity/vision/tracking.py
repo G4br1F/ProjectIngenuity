@@ -17,6 +17,7 @@ class TrackingManager:
         self._version = -1
         self._reason = None
         self._lost_at = None
+        self._velocity = None
 
     def _fresh(self, batch, now):
         stamp = batch.get('captured_at')
@@ -38,6 +39,7 @@ class TrackingManager:
             self._mode = 'TRACKING'
             self._version = version
             self._last_seen = batch['captured_at']
+            self._velocity = None
             self._reason = None
             self._lost_at = None
             return self.snapshot()
@@ -45,6 +47,7 @@ class TrackingManager:
     def stop(self):
         with self._lock:
             self._mode, self._target, self._last_seen = 'IDLE', None, None
+            self._velocity = None
             self._reason = None
             self._lost_at = None
             return self.snapshot()
@@ -55,6 +58,7 @@ class TrackingManager:
             if self._mode == 'IDLE' or self._target is None:
                 return self.snapshot()
             if not self._fresh(batch, now):
+                self._velocity = None
                 if self._lost_at is None:
                     self._lost_at = now
                 self._mode, self._reason = 'LOST', 'stale_detection'
@@ -66,6 +70,11 @@ class TrackingManager:
                 self._reason = 'reselect_required'
                 return self.snapshot()
             x, y = self._target['center']
+            elapsed = batch['captured_at'] - self._last_seen
+            predicted = None
+            if self._velocity is not None and 0 < elapsed <= 0.5:
+                vx, vy = self._velocity
+                predicted = (x + vx*elapsed, y + vy*elapsed)
             candidates = []
             for item in batch['objects']:
                 if item.get('class') != self._target['class']:
@@ -75,6 +84,7 @@ class TrackingManager:
                 # Gate large changes in size as well as position.
                 old_box, box = self._target.get('box'), item.get('box')
                 overlap_match = False
+                motion_match = False
                 if old_box and box:
                     old_area = max(1, (old_box[2]-old_box[0]) * (old_box[3]-old_box[1]))
                     area = max(1, (box[2]-box[0]) * (box[3]-box[1]))
@@ -87,7 +97,10 @@ class TrackingManager:
                     # than 180 px while still substantially overlapping.
                     diagonal = math.hypot(old_box[2]-old_box[0], old_box[3]-old_box[1])
                     overlap_match = iou >= 0.25 and distance <= 0.60 * diagonal
-                if distance <= self.max_distance or overlap_match:
+                    if predicted is not None and distance <= 1.5 * self.max_distance:
+                        residual = math.hypot(cx-predicted[0], cy-predicted[1])
+                        motion_match = residual <= min(0.25*self.max_distance, 0.35*diagonal)
+                if distance <= self.max_distance or overlap_match or motion_match:
                     candidates.append((distance, item))
             candidates.sort(key=lambda pair: pair[0])
             # Do not guess between two similarly plausible objects of the same class.
@@ -95,12 +108,17 @@ class TrackingManager:
                 candidates[1][0] - candidates[0][0] < 25 or
                 any(distance > self.max_distance for distance, _ in candidates))
             if not candidates or ambiguous:
+                self._velocity = None
                 if self._lost_at is None:
                     self._lost_at = now
                 self._mode = 'LOST'
                 self._reason = 'ambiguous_target' if ambiguous else 'target_missing'
             else:
                 self._target = deepcopy(candidates[0][1])
+                cx, cy = self._target['center']
+                self._velocity = (((cx-x)/elapsed, (cy-y)/elapsed)
+                                  if self._mode == 'TRACKING' and 0.03 <= elapsed <= 0.5
+                                  else None)
                 self._last_seen = batch['captured_at']
                 self._mode, self._reason = 'TRACKING', None
                 self._lost_at = None

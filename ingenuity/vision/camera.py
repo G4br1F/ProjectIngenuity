@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import threading
 import time
+from ingenuity.vision.detail import DetailMatch
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,8 @@ class Camera:
         self.faces = FaceLocator(cv2)
         self._condition = threading.Condition()
         self._selection_history = deque(maxlen=32)
+        self._anchor_frame = None
+        self._detail_request = self._detail_result = None
         self._stop_event = threading.Event()
         self._threads = []
         self._closed = False
@@ -100,10 +103,12 @@ class Camera:
                 self.inference_fps = 0.0
             self._batch = {**self._batch, 'version': self._batch['version']+1,
                            'captured_at': None, 'objects': []}
+            self._anchor_frame = self._detail_request = self._detail_result = None
             self._condition.notify_all()
 
     def _capture_loop(self):
         previous = None
+        active_request = matcher = None
         while not self._stop_event.is_set():
             start = time.monotonic()
             try:
@@ -116,6 +121,23 @@ class Camera:
                     self._camera_error = None
                     self.camera_fps = 0.0 if previous is None else 1/max(captured-previous, 1e-6)
                     batch = deepcopy(self._batch)
+                    request = self._detail_request
+                # Only the capture worker touches the matcher, always on clean pixels.
+                try:
+                    if request is not active_request:
+                        active_request = request
+                        matcher = None
+                        if request is not None:
+                            _, anchor, _, box, point = request
+                            matcher = DetailMatch(anchor, box, point)
+                    update = matcher.locate(frame, captured-request[2]) if matcher else None
+                except self.cv2.error:
+                    log.exception('Confronto visivo sospeso fino alla prossima detection')
+                    matcher = update = None
+                if request is not None:
+                    with self._condition:
+                        if request is self._detail_request:
+                            self._detail_result = (captured, update) if update is not None else None
                 previous = captured
                 stamp = batch['captured_at']
                 if stamp is not None and captured-stamp <= self.STALE_AFTER:
@@ -180,6 +202,8 @@ class Camera:
                         continue
                     self._batch = {'version': self._batch['version']+1, 'captured_at': stamp,
                                    'objects': detections, 'size': [width,height]}
+                    self._anchor_frame = frame
+                    self._detail_request = self._detail_result = None
                     self.inference_fps = (0.0 if self._previous_inference is None else
                                           1/max(now-self._previous_inference,1e-6))
                     self._previous_inference = now
@@ -189,6 +213,21 @@ class Camera:
                 self._invalidate(ai_error=str(exc))
                 self._stop_event.wait(.5)
             self._stop_event.wait(max(0,self.inference_interval-(time.monotonic()-start)))
+
+    def clear_detail(self):
+        with self._condition:
+            self._detail_request = self._detail_result = None
+
+    def get_detail_observation(self, version, box, point):
+        with self._condition:
+            if self._anchor_frame is None or version != self._batch['version']:
+                return None
+            key = (version, tuple(box), tuple(point))
+            if self._detail_request is None or self._detail_request[0] != key:
+                self._detail_request = (key, self._anchor_frame, self._batch['captured_at'],
+                                        tuple(box), tuple(point))
+                self._detail_result = None
+            return self._detail_result
 
     def get_detection_snapshot(self):
         with self._condition:
