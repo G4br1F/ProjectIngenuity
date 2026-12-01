@@ -8,7 +8,7 @@ Usare un sistema con Picamera2/libcamera funzionanti e Python >= 3.11. Su Raspbe
 
 ```bash
 sudo apt update
-sudo apt install python3-picamera2 python3-venv
+sudo apt install python3-picamera2 python3-venv opencv-data
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -19,6 +19,13 @@ python -c 'import secrets; print(secrets.token_urlsafe(48))'
 Inserire il valore generato in `JWT_SECRET` e impostare una password non vuota in `ROBOT_PASSWORD`. È supportato anche `ROBOT_PASSWORD_HASH` (Argon2), che ha precedenza sulla password in chiaro. `.env` rimane escluso da Git. Abilitare I²C e verificare che il dispositivo PCA9685 sia collegato correttamente prima del test gimbal.
 
 `requirements.txt` usa le dipendenze dichiarate in `pyproject.toml`, senza il vecchio elenco di pacchetti CUDA/NVIDIA. Non installare contemporaneamente le varianti `opencv-python` e `opencv-python-headless` nello stesso ambiente: espongono entrambe `cv2`. Ultralytics richiede comunque PyTorch; verificare disponibilità dei pacchetti ARM64 e spazio libero. L'installazione hardware completa non è verificabile su un host privo del Raspberry.
+
+Il rilevatore di volti usa `cv2.CascadeClassifier`, incluso in `opencv-python` 4.x. Per aggiornare un ambiente esistente che usa `opencv-python` 5.x, eseguire dalla directory del progetto:
+
+```bash
+.venv/bin/python -m pip install --only-binary=:all: 'opencv-python>=4.10,<5'
+.venv/bin/python -c "import cv2; c = cv2.CascadeClassifier('/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml'); assert not c.empty(), 'XML non caricato'; print(cv2.__version__, 'XML caricato')"
+```
 
 ## Modello NCNN
 

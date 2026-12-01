@@ -7,6 +7,15 @@ from ingenuity.vision.tracking import TrackingManager
 from test_tracking import setup, batch, obj
 
 
+def test_installed_opencv_loads_frontal_face_cascade(monkeypatch):
+    monkeypatch.setenv('TRACK_FACE_ENABLED', '1')
+    monkeypatch.delenv('FACE_CASCADE_PATH', raising=False)
+    locator = FaceLocator(cv2)
+    assert locator.error is None, locator.error
+    assert locator.detector is not None
+    assert not locator.detector.empty()
+
+
 def test_association_preserves_body_center_and_ignores_nonpeople():
     people = [obj(480, 270), obj(480, 270, 'tv')]
     body = deepcopy(people[0])
