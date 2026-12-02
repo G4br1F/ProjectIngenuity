@@ -95,6 +95,9 @@ function updateDashboard(data) {
         message(camera.face_error ? 'Rilevamento volto non disponibile: ' + camera.face_error
             : tracking.control_reason === 'face_missing' ? 'Volto non visibile: movimento sospeso'
             : tracking.control_reason === 'face_ambiguous' ? 'Volto ambiguo: movimento sospeso'
+            : tracking.control_reason === 'face_pending' ? 'Verifica del volto in corso'
+            : tracking.control_reason === 'face_rejected' ? 'Posizione del volto incoerente'
+            : tracking.target?.face_source === 'visual' ? 'Volto seguito tra due rilevazioni'
             : tracking.aim_kind === 'face' ? 'Inseguimento volto attivo'
             : 'Inseguimento attivo');
     }

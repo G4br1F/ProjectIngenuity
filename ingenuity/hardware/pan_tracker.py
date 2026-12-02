@@ -6,6 +6,7 @@ selection and STOP, are serialized with the control loop.
 from collections import deque
 from statistics import median
 import logging
+import math
 import os
 import threading
 import time
@@ -270,6 +271,9 @@ class PanTracker:
             target = state['target']
             kind = target.get('aim_kind', 'box')
             point = self._aim_point(target)
+            face_deadline = target.get('face_valid_until', math.inf)
+            if now >= face_deadline:
+                kind, point = 'face_missing', None
             if point is None or kind != self._aim_kind:
                 if self._pulse_active:
                     self._observe_after = now + self.SETTLE_SECONDS
@@ -339,7 +343,7 @@ class PanTracker:
                 duration = max(0.020, duration * 0.75)
             if sign:
                 self._last_pan_sign = sign
-            deadline = batch['captured_at'] + self.tracker.stale_after
+            deadline = min(batch['captured_at'] + self.tracker.stale_after, face_deadline)
             required = max(duration if pan else 0.0,
                            self.TILT_PULSE_SECONDS if tilt else 0.0)
             if deadline-now < required:

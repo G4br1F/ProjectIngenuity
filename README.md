@@ -20,7 +20,7 @@ Inserire il valore generato in `JWT_SECRET` e impostare una password non vuota i
 
 `requirements.txt` usa le dipendenze dichiarate in `pyproject.toml`, senza il vecchio elenco di pacchetti CUDA/NVIDIA. Non installare contemporaneamente le varianti `opencv-python` e `opencv-python-headless` nello stesso ambiente: espongono entrambe `cv2`. Ultralytics richiede comunque PyTorch; verificare disponibilità dei pacchetti ARM64 e spazio libero. L'installazione hardware completa non è verificabile su un host privo del Raspberry.
 
-Il rilevatore di volti usa `cv2.CascadeClassifier`, incluso in `opencv-python` 4.x. Per aggiornare un ambiente esistente che usa `opencv-python` 5.x, eseguire dalla directory del progetto:
+Ingenuity usa OpenCV 4.x. Il rilevatore principale YuNet e il modello ONNX si installano con il progetto. La modalità alternativa `FACE_DETECTOR=haar` usa `cv2.CascadeClassifier`. Per aggiornare un ambiente esistente che usa `opencv-python` 5.x, eseguire dalla directory del progetto:
 
 ```bash
 .venv/bin/python -m pip install --only-binary=:all: 'opencv-python>=4.10,<5'
@@ -64,6 +64,10 @@ Usare **un solo processo worker**, senza `--reload` quando si controlla l'hardwa
 - `LOST` ferma subito gli assi. Il riaggancio è ammesso entro tre secondi dalla prima perdita.
 - `PAN_DIRECTION=-1` mantiene il verso del codice precedente. Invertire a `1` se il movimento allontana il bersaglio dal centro.
 - Per il montaggio calibrato di Ingenuity, `TRACK_TILT_ENABLED=1` e `TRACK_FACE_ENABLED=1` sono i valori predefiniti. I valori già presenti nel file `.env` o nel servizio hanno precedenza. Su un montaggio diverso si può disabilitare il tilt durante la calibrazione.
+
+Con `FACE_DETECTOR=yunet` (default), il video viene ridotto a lato massimo 384 px per il rilevamento del volto. Il riquadro ciano richiede due rilevazioni coerenti sulla stessa persona, confidenza di almeno 0,90 e punti facciali plausibili. Con una sola persona visibile, una singola rilevazione mancante può essere coperta confrontando un dettaglio del volto confermato con l'immagine corrente, entro 550 ms dall'ultima conferma. Una seconda mancanza o una corrispondenza ambigua sospendono il comando. Un quadro verde `person` proviene da YOLO. In `/api/camera/status`, `face_detector` indica il metodo attivo e `face_source` vale `detected` o `visual` per i volti confermati.
+
+Il modello YuNet 2023mar proviene da [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet). La licenza MIT si trova accanto al modello.
 
 Tra due inferenze, la camera cerca un piccolo dettaglio del volto o dell'oggetto
 selezionato nei fotogrammi puliti. Usa un ritaglio a metà risoluzione e verifica

@@ -8,6 +8,7 @@ from test_tracking import setup, batch, obj
 
 
 def test_installed_opencv_loads_frontal_face_cascade(monkeypatch):
+    monkeypatch.setenv('FACE_DETECTOR', 'haar')
     monkeypatch.setenv('TRACK_FACE_ENABLED', '1')
     monkeypatch.delenv('FACE_CASCADE_PATH', raising=False)
     locator = FaceLocator(cv2)
@@ -85,6 +86,7 @@ def test_face_controls_tilt_when_body_centered_and_loss_stops():
 
 
 def test_missing_cascade_is_explicit_and_does_not_authorize_person_motion(monkeypatch):
+    monkeypatch.setenv('FACE_DETECTOR', 'haar')
     monkeypatch.setenv('TRACK_FACE_ENABLED', '1')
     monkeypatch.setenv('FACE_CASCADE_PATH', '/nonexistent/cascade.xml')
     locator = FaceLocator(cv2)
@@ -95,6 +97,7 @@ def test_missing_cascade_is_explicit_and_does_not_authorize_person_motion(monkey
 
 
 def test_coordinates_rescaled_to_original_frame(monkeypatch):
+    monkeypatch.setenv('FACE_DETECTOR', 'haar')
     monkeypatch.setenv('TRACK_FACE_ENABLED', '0')
     locator = FaceLocator(cv2)
     locator.enabled = True
@@ -110,6 +113,7 @@ def test_coordinates_rescaled_to_original_frame(monkeypatch):
 
 
 def test_detector_failure_keeps_yolo_objects(monkeypatch):
+    monkeypatch.setenv('FACE_DETECTOR', 'haar')
     monkeypatch.setenv('TRACK_FACE_ENABLED', '0')
     locator = FaceLocator(cv2)
     locator.enabled = True

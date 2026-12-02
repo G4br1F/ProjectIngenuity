@@ -23,7 +23,7 @@ test = ["pytest>=8,<10", "httpx>=0.27,<1", "opencv-python>=4.10,<5", "numpy>=1.2
 include = ["ingenuity*", "app*"]
 
 [tool.setuptools.package-data]
-ingenuity = ["templates/*.html", "static/css/*.css", "static/js/*.js"]
+ingenuity = ["templates/*.html", "static/css/*.css", "static/js/*.js", "vision/models/*.onnx", "vision/models/LICENSE*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]

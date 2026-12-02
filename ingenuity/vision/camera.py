@@ -144,7 +144,7 @@ class Camera:
                     for detection in batch['objects']:
                         x1, y1, x2, y2 = detection['box']
                         self.cv2.rectangle(frame, (x1,y1), (x2,y2), (0,255,0), 2)
-                        if 'face_box' in detection:
+                        if 'face_box' in detection and captured < detection.get('face_valid_until', math.inf):
                             fx1, fy1, fx2, fy2 = detection['face_box']
                             self.cv2.rectangle(frame, (fx1,fy1), (fx2,fy2), (255,255,0), 2)
                             self.cv2.drawMarker(frame, tuple(detection['aim_center']), (255,255,0))
@@ -192,7 +192,7 @@ class Camera:
                         detections.append({'class': result.names[int(box.cls[0])],
                                            'confidence': round(float(box.conf[0]),3),
                                            'box': [x1,y1,x2,y2], 'center': [(x1+x2)//2,(y1+y2)//2]})
-                self.faces.enrich(frame, detections)
+                self.faces.enrich(frame, detections, stamp)
                 now = time.monotonic()
                 if now-stamp > self.STALE_AFTER:
                     self._invalidate(ai_error='Inferenza troppo lenta: risultato scaduto')
@@ -265,7 +265,8 @@ class Camera:
                     'fps': round(self.camera_fps,1) if camera_ok else 0.0,
                     'inference_fps': round(self.inference_fps,1) if ai_ok else 0.0,
                     'camera_error': self._camera_error, 'ai_error': self._ai_error,
-                    'face_enabled': self.faces.enabled, 'face_error': self.faces.error}
+                    'face_enabled': self.faces.enabled, 'face_detector': self.faces.backend,
+                    'face_error': self.faces.error}
 
     def get_camera_fps(self):
         return self.get_status()['fps']
