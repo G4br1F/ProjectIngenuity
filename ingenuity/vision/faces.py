@@ -102,6 +102,20 @@ class FaceLocator:
                 boxes.append((x, y, w, h))
         return boxes
 
+    @staticmethod
+    def _person_crop(frame, body):
+        height, width = frame.shape[:2]
+        left, top, right, bottom = body
+        margin_x = round(0.15*(right-left))
+        margin_y = round(0.15*(bottom-top))
+        x = max(0, left-margin_x)
+        y = max(0, top-margin_y)
+        right = min(width, right+margin_x+1)
+        bottom = min(height, bottom+margin_y+1)
+        if right-x < 32 or bottom-y < 32:
+            return frame, 0, 0
+        return frame[y:bottom, x:right], x, y
+
     def enrich(self, frame, objects, stamp=None):
         if not self.enabled:
             return
@@ -113,19 +127,25 @@ class FaceLocator:
         try:
             height, width = frame.shape[:2]
             max_side = 384 if self.backend == 'yunet' else 640
-            scale = min(1.0, max_side/max(width, height))
-            small = self.cv2.resize(frame, (round(width*scale), round(height*scale)))
+            image, offset_x, offset_y = frame, 0, 0
+            if self.backend == 'yunet' and len(people) == 1:
+                image, offset_x, offset_y = self._person_crop(frame, people[0]['box'])
+            image_height, image_width = image.shape[:2]
+            scale = min(1.0, max_side/max(image_width, image_height))
+            small = self.cv2.resize(image, (round(image_width*scale), round(image_height*scale)))
             if self.backend == 'yunet':
                 boxes = self._yunet_faces(small)
             else:
                 gray = self.cv2.cvtColor(small, self.cv2.COLOR_BGR2GRAY)
                 boxes = self.detector.detectMultiScale(
                     gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
-            sx, sy = small.shape[1]/width, small.shape[0]/height
+            sx, sy = small.shape[1]/image_width, small.shape[0]/image_height
             faces = []
             for x, y, w, h in boxes:
-                x1, y1 = max(0, round(x/sx)), max(0, round(y/sy))
-                x2, y2 = min(width-1, round((x+w)/sx)), min(height-1, round((y+h)/sy))
+                x1 = max(0, offset_x + round(x/sx))
+                y1 = max(0, offset_y + round(y/sy))
+                x2 = min(width-1, offset_x + round((x+w)/sx))
+                y2 = min(height-1, offset_y + round((y+h)/sy))
                 if x1 < x2 and y1 < y2:
                     faces.append((x1, y1, x2, y2))
             self.associate(objects, faces)

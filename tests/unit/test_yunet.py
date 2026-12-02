@@ -99,3 +99,19 @@ def test_visual_face_expires_even_without_new_yolo_batch():
     control.step(10.23)
     assert gimbal.speed == [0, 0]
     assert control.snapshot()['control_reason'] == 'face_missing'
+
+
+def test_single_person_crop_preserves_detail_and_reprojects_face(locator, monkeypatch):
+    frame = np.zeros((540, 960, 3), dtype=np.uint8)
+    target = dict(obj(750, 250), box=[650, 100, 850, 400])
+
+    def detect(image):
+        # The detector receives a crop of the person, not a 384x216 full frame.
+        assert image.shape[:2] == (384, 256)
+        return [(50, 70, 45, 50)]
+
+    monkeypatch.setattr(locator, '_yunet_faces', detect)
+    locator.enrich(frame, [target], 10)
+    locator.enrich(frame, [target], 10.24)
+    assert target['face_source'] == 'detected'
+    assert target['face_box'] == [671, 126, 717, 177]

@@ -54,7 +54,7 @@ def test_camera_publishes_refinement_from_clean_frame(monkeypatch):
         camera.stop()
 
 
-def test_one_detection_supports_distinct_frames_for_pan_and_tilt():
+def test_distinct_frames_can_start_a_face_correction_before_next_yolo_batch():
     cam, gimbal, _, control = setup(tilt_enabled=True)
     target = obj(480, 270)
     target.update(aim_kind='face', face_box=[440, 230, 520, 310], aim_center=[480, 270])
@@ -70,7 +70,7 @@ def test_one_detection_supports_distinct_frames_for_pan_and_tilt():
     assert gimbal.speed == [0, 0]
     sample = (10.14, (660, 130))
     control.step(10.15)
-    assert gimbal.speed == [-.34, .20]
+    assert gimbal.speed == [0, .20]
     sample = (10.16, (480, 270))
     control.step(10.17)
     assert gimbal.speed == [0, 0]

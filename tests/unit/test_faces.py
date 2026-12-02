@@ -2,6 +2,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 import numpy as np
 import cv2
+import pytest
 from ingenuity.vision.faces import FaceLocator
 from ingenuity.vision.tracking import TrackingManager
 from test_tracking import setup, batch, obj
@@ -125,3 +126,53 @@ def test_detector_failure_keeps_yolo_objects(monkeypatch):
     assert targets[0]['class'] == 'person'
     assert targets[0]['aim_kind'] == 'face_missing'
     assert locator.error == 'test face failure'
+
+
+@pytest.mark.parametrize('point, expected', [
+    ([700, 270], [-.34, 0]),
+    ([480, 70], [0, .20]),
+])
+def test_face_uses_shorter_pulses_on_each_axis(point, expected):
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    target = face_target()
+    target['aim_center'] = point
+    cam.batch = batch(2, 10, [target])
+    control.select(0, 2)
+    cam.batch = batch(3, 10.07, [target])
+    control.step(10.08)
+    assert gimbal.speed == expected
+    if expected[0]:
+        assert 0.020 <= control._pulse_until-10.08 <= 0.026
+    else:
+        assert 0.060 <= control._tilt_until-10.08 <= 0.085 + 1e-9
+
+
+def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    cam.batch = batch(2, 10, [face_target()])
+    control.select(0, 2)
+    cam.batch = batch(3, 10.07, [face_target()])
+    control.step(10.08)
+    assert gimbal.speed == [0, .2]
+    # The face is still above geometric center; braking already applies.
+    cam.batch = batch(4, 10.10, [face_target(242)])
+    control.step(10.11)
+    assert gimbal.speed == [0, 0]
+    assert control._observe_after == pytest.approx(10.23)
+    for version, stamp in ((5, 10.13), (6, 10.19), (7, 10.22)):
+        cam.batch = batch(version, stamp, [face_target(410)])
+        control.step(stamp+.001)
+        assert gimbal.speed == [0, 0]
+    for version, stamp in ((8, 10.24), (9, 10.28)):
+        cam.batch = batch(version, stamp, [face_target(410)])
+        control.step(stamp+.001)
+    assert gimbal.speed == [0, -.30]
+
+
+def test_face_will_not_act_on_delayed_inference():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    cam.batch = batch(2, 10, [face_target()])
+    control.select(0, 2)
+    cam.batch = batch(3, 10.07, [face_target()])
+    control.step(10.6)
+    assert gimbal.speed == [0, 0]

@@ -138,11 +138,11 @@ def test_shorter_correction_near_center_and_after_crossing():
 
 def test_effective_commands_center_and_inversion():
     _,_,_,c=setup()
-    assert c._command(0,0,.005)==0
-    assert c._command(.5,0,.005)==-.34
-    assert c._command(-.5,0,.005)==.2
+    assert c._command(0,0)==0
+    assert c._command(.5,0)==-.34
+    assert c._command(-.5,0)==.2
     c._speed[0]=.2
-    assert c._command(.5,0,.005)==0
+    assert c._command(.5,0)==0
 
 
 def test_stop_and_expiry_during_active_pulse():
