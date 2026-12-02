@@ -20,7 +20,7 @@ class FaceLocator:
         if self.backend == 'yunet':
             path = Path(__file__).with_name('models') / 'face_detection_yunet_2023mar.onnx'
             try:
-                self.detector = cv2.FaceDetectorYN.create(str(path), '', (384, 224), 0.90, 0.3)
+                self.detector = cv2.FaceDetectorYN.create(str(path), '', (384, 224), 0.78, 0.3)
             except Exception as exc:
                 self.error = str(exc)
             return
@@ -45,7 +45,7 @@ class FaceLocator:
             self.detector = None
 
     @staticmethod
-    def associate(objects, faces):
+    def associate(objects, faces, scores=None):
         people = [obj for obj in objects if obj['class'] == 'person']
         matches = [[] for _ in people]
         shared = set()
@@ -60,10 +60,15 @@ class FaceLocator:
             # Reject overlapping owners instead of steering another person's face.
             if len(owners) == 1:
                 matches[owners[0]].append(face)
-            elif len(owners) > 1:
+            elif len(owners) > 1 and (scores is None or scores[face] >= FaceHistory.NEW_FACE_SCORE):
                 shared.update(owners)
         for i, (person, candidates) in enumerate(zip(people, matches)):
+            if scores is not None and len(candidates) > 1:
+                strong = [face for face in candidates if scores[face] >= FaceHistory.NEW_FACE_SCORE]
+                if strong:
+                    candidates = strong
             person.pop('face_source', None)
+            person.pop('_face_score', None)
             person.pop('face_valid_until', None)
             person.pop('face_box', None)
             person.pop('aim_center', None)
@@ -89,7 +94,7 @@ class FaceLocator:
             if not all(math.isfinite(v) for v in row):
                 continue
             x, y, w, h = row[:4]
-            if min(w, h) < 12:
+            if min(w, h) < 10:
                 continue
             # A small margin accommodates landmarks near the edge of a turned face.
             points = row[4:14].reshape(5, 2)
@@ -99,7 +104,7 @@ class FaceLocator:
             eye_y = (points[0, 1] + points[1, 1])/2
             mouth_y = (points[3, 1] + points[4, 1])/2
             if mouth_y-eye_y >= 0.12*h:
-                boxes.append((x, y, w, h))
+                boxes.append((x, y, w, h, float(row[14])))
         return boxes
 
     @staticmethod
@@ -140,22 +145,25 @@ class FaceLocator:
                 boxes = self.detector.detectMultiScale(
                     gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
             sx, sy = small.shape[1]/image_width, small.shape[0]/image_height
-            faces = []
-            for x, y, w, h in boxes:
+            scores = {}
+            for x, y, w, h, *confidence in boxes:
                 x1 = max(0, offset_x + round(x/sx))
                 y1 = max(0, offset_y + round(y/sy))
                 x2 = min(width-1, offset_x + round((x+w)/sx))
                 y2 = min(height-1, offset_y + round((y+h)/sy))
                 if x1 < x2 and y1 < y2:
-                    faces.append((x1, y1, x2, y2))
-            self.associate(objects, faces)
+                    box = (x1, y1, x2, y2)
+                    score = confidence[0] if confidence else 1.0
+                    scores[box] = max(score, scores.get(box, 0.0))
+            self.associate(objects, scores, scores)
             if self.backend == 'yunet':
                 for person in people:
                     if person['aim_kind'] == 'face':
+                        person['_face_score'] = scores[tuple(person['face_box'])]
                         _, top, _, bottom = person['box']
                         if person['aim_center'][1] > top+0.72*(bottom-top):
                             person['aim_kind'] = 'face_rejected'
-                            del person['face_box'], person['aim_center']
+                            del person['face_box'], person['aim_center'], person['_face_score']
                 self.history.update(frame, people, time.monotonic() if stamp is None else stamp)
             self.error = None
         except Exception as exc:

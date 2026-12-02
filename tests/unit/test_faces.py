@@ -129,10 +129,10 @@ def test_detector_failure_keeps_yolo_objects(monkeypatch):
 
 
 @pytest.mark.parametrize('point, expected', [
-    ([700, 270], [-.34, 0]),
+    ([700, 270], [-.34*.78, 0]),
     ([480, 70], [0, .20]),
 ])
-def test_face_uses_shorter_pulses_on_each_axis(point, expected):
+def test_face_uses_shorter_pan_and_calibrated_tilt_pulse(point, expected):
     cam, gimbal, _, control = setup(tilt_enabled=True)
     target = face_target()
     target['aim_center'] = point
@@ -144,7 +144,7 @@ def test_face_uses_shorter_pulses_on_each_axis(point, expected):
     if expected[0]:
         assert 0.020 <= control._pulse_until-10.08 <= 0.026
     else:
-        assert 0.060 <= control._tilt_until-10.08 <= 0.085 + 1e-9
+        assert control._tilt_until-10.08 == pytest.approx(.100)
 
 
 def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
@@ -155,7 +155,7 @@ def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
     control.step(10.08)
     assert gimbal.speed == [0, .2]
     # The face is still above geometric center; braking already applies.
-    cam.batch = batch(4, 10.10, [face_target(242)])
+    cam.batch = batch(4, 10.10, [face_target(250)])
     control.step(10.11)
     assert gimbal.speed == [0, 0]
     assert control._observe_after == pytest.approx(10.23)
@@ -176,3 +176,61 @@ def test_face_will_not_act_on_delayed_inference():
     cam.batch = batch(3, 10.07, [face_target()])
     control.step(10.6)
     assert gimbal.speed == [0, 0]
+
+
+def test_stationary_pan_overshoot_does_not_repeat_after_reversal():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+
+    def publish(version, stamp, x):
+        target = face_target(270)
+        target['aim_center'] = [x, 270]
+        cam.batch = batch(version, stamp, [target])
+        control.step(stamp+.005)
+
+    publish(2, 10, 700)
+    control.select(0, 2)
+    publish(3, 10.07, 700)
+    assert gimbal.speed[0] < 0
+    control.step(10.11)
+    for version, stamp in enumerate((10.24, 10.34, 10.44, 10.54, 10.64), 4):
+        publish(version, stamp, 300)
+    assert gimbal.speed[0] > 0
+    control.step(10.68)
+
+    # A stationary face on the other side must not cause another reversal.
+    for version, stamp in enumerate((10.81, 10.91, 11.01, 11.11, 11.21), 9):
+        publish(version, stamp, 700)
+        assert gimbal.speed == [0, 0]
+    publish(14, 11.31, 780)
+    assert gimbal.speed[0] < 0
+
+
+def test_tilt_tracks_rising_face_at_calibrated_duration_and_variable_speed():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    cam.batch = batch(2, 10, [face_target(270)])
+    control.select(0, 2)
+    cam.batch = batch(3, 10.10, [face_target(215)])
+    control.step(10.11)
+    assert gimbal.speed == [0, 0]
+    cam.batch = batch(4, 10.20, [face_target(185)])
+    control.step(10.21)
+    assert gimbal.speed[0] == 0
+    assert .20 < gimbal.speed[1] <= .25
+    assert control._tilt_until == pytest.approx(10.31)
+
+
+def test_horizontal_speed_increases_when_face_moves_away():
+    def command(next_x):
+        cam, gimbal, _, control = setup()
+        target = face_target(270)
+        cam.batch = batch(2, 10, [target])
+        control.select(0, 2)
+        target['aim_center'] = [620, 270]
+        cam.batch = batch(3, 10.10, [target])
+        control.step(10.11)
+        target['aim_center'] = [next_x, 270]
+        cam.batch = batch(4, 10.20, [target])
+        control.step(10.21)
+        return abs(gimbal.speed[0])
+
+    assert 0 < command(620) < command(720) <= .34

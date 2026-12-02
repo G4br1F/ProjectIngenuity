@@ -102,7 +102,9 @@ function updateDashboard(data) {
             : 'Inseguimento attivo');
     }
     if (tracking.reason || tracking.error || camera.ai_error || camera.camera_error) {
-        message(tracking.reason || tracking.error || camera.ai_error || camera.camera_error);
+        const search = tracking.reason === 'target_missing' && tracking.prediction;
+        message(tracking.error || camera.ai_error || camera.camera_error
+            || (search ? 'Bersaglio perso, riaggancio lungo la traiettoria stimata' : tracking.reason));
     }
     updateObjects(camera, tracking);
 }

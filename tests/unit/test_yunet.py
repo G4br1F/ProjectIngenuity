@@ -63,6 +63,8 @@ def test_single_miss_requires_live_visual_evidence(locator, monkeypatch):
     assert target['aim_center'] == [162, 75]
     assert target['face_valid_until'] == pytest.approx(10.79)
     locator.enrich(frame, [target], 10.72)
+    assert target['face_source'] == 'visual'
+    locator.enrich(frame, [target], 10.77)
     assert target['aim_kind'] == 'face_missing'
     assert 'aim_center' not in target
 
@@ -115,3 +117,24 @@ def test_single_person_crop_preserves_detail_and_reprojects_face(locator, monkey
     locator.enrich(frame, [target], 10.24)
     assert target['face_source'] == 'detected'
     assert target['face_box'] == [671, 126, 717, 177]
+
+
+def test_weak_face_detection_only_retains_a_confirmed_face(locator, monkeypatch):
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    target = person(frame)
+    boxes = [(120, 40, 60, 70, .81)]
+    monkeypatch.setattr(locator, '_yunet_faces', lambda image: boxes)
+    for stamp in (10, 10.2):
+        locator.enrich(frame, [target], stamp)
+        assert target['aim_kind'] == 'face_pending' and 'aim_center' not in target
+    boxes[:] = [(120, 40, 60, 70, .94)]
+    for stamp in (10.4, 10.6):
+        locator.enrich(frame, [target], stamp)
+    assert target['face_source'] == 'detected'
+    boxes[:] = [(123, 42, 60, 70, .81)]
+    locator.enrich(frame, [target], 10.8)
+    assert target['face_source'] == 'detected'
+    assert target['aim_center'] == [153, 77]
+    boxes[:] = [(126, 40, 60, 70, .92), (225, 40, 50, 60, .81)]
+    locator.enrich(frame, [target], 11)
+    assert target['aim_center'] == [156, 75]

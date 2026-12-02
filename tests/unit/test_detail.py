@@ -70,7 +70,7 @@ def test_distinct_frames_can_start_a_face_correction_before_next_yolo_batch():
     assert gimbal.speed == [0, 0]
     sample = (10.14, (660, 130))
     control.step(10.15)
-    assert gimbal.speed == [0, .20]
+    assert gimbal.speed[0] == 0 and .20 < gimbal.speed[1] <= .25
     sample = (10.16, (480, 270))
     control.step(10.17)
     assert gimbal.speed == [0, 0]

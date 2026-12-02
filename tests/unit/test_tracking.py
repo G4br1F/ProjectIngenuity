@@ -438,3 +438,37 @@ def test_vertical_noise_requires_consistent_observations():
         cam.batch = batch(version, stamp, [obj(480, y)])
         c.step(stamp+.01)
         assert g.speed == [0, 0]
+
+
+def test_reacquisition_uses_trajectory_after_longer_dropout():
+    manager = TrackingManager()
+    start = batch(1, 10, [obj(200, 270, 'cup')])
+    manager.select(start, 0, 1, 10)
+    for version, stamp, x in [(2, 10.25, 260), (3, 10.5, 320)]:
+        manager.update(batch(version, stamp, [obj(x, 270, 'cup')]), stamp)
+    lost = manager.update(batch(4, 10.75, []), 10.75)
+    assert lost['prediction']['velocity'] == pytest.approx([240, 0])
+    # At reacquisition the subject is 340 px from the last seen position.
+    ambiguous = manager.update(batch(5, 12.35, [obj(660, 270, 'cup'), obj(400, 270, 'cup')]), 12.35)
+    assert ambiguous['reason'] == 'ambiguous_target' and ambiguous['prediction'] is None
+    recovered = manager.update(batch(6, 12.40, [obj(670, 270, 'cup')]), 12.40)
+    assert recovered['mode'] == 'TRACKING' and recovered['target']['center'][0] == 670
+
+
+def test_loss_allows_only_one_bounded_prediction_pulse():
+    cam, gimbal, _, control = setup()
+    cam.batch = batch(2, 10, [obj(440, 270, 'cup')])
+    control.select(0, 2)
+    for version, stamp, x in [(3, 10.1, 480), (4, 10.2, 530)]:
+        cam.batch = batch(version, stamp, [obj(x, 270, 'cup')])
+        control.step(stamp+.001)
+        assert gimbal.speed == [0, 0]
+    cam.batch = batch(5, 10.40, [])
+    control.step(10.401)
+    assert control.snapshot()['mode'] == 'LOST' and gimbal.speed[0] < 0
+    control.step(10.424)
+    assert gimbal.speed == [0, 0]
+    for version, stamp in [(6, 10.50), (7, 10.60), (8, 11.5)]:
+        cam.batch = batch(version, stamp, [])
+        control.step(stamp+.001)
+        assert gimbal.speed == [0, 0]

@@ -1,4 +1,4 @@
-"""Confirm face detections and bridge one missed detection using image evidence."""
+"""Confirm face detections and bridge short detection gaps using image evidence."""
 from dataclasses import dataclass
 
 from ingenuity.vision.detail import DetailMatch
@@ -25,12 +25,14 @@ class Observation:
     face: tuple
     stamp: float
     matcher: DetailMatch = None
-    bridged: bool = False
+    bridged: int = 0
 
 
 class FaceHistory:
     CONFIRM_WINDOW = 0.8
     BRIDGE_WINDOW = 0.55
+    NEW_FACE_SCORE = 0.88
+    MAX_BRIDGED_FRAMES = 2
 
     def __init__(self):
         self.previous = []
@@ -51,17 +53,21 @@ class FaceHistory:
             kind = person['aim_kind']
             if kind == 'face':
                 face = tuple(person['face_box'])
+                strong = person.pop('_face_score') >= self.NEW_FACE_SCORE
+                consistent = old and overlap(relative_face(face, body),
+                                             relative_face(old.face, old.body)) >= 0.20
                 current = Observation(body, face, stamp)
-                self.previous.append(current)
-                if old and overlap(relative_face(face, body),
-                                   relative_face(old.face, old.body)) >= 0.20:
+                if consistent and (strong or old.matcher is not None):
                     current.matcher = DetailMatch(frame, face, person['aim_center'])
+                    self.previous.append(current)
                     person['face_source'] = 'detected'
                 else:
+                    if strong:
+                        self.previous.append(current)
                     person['aim_kind'] = 'face_pending'
                     del person['face_box'], person['aim_center']
             elif (kind == 'face_missing' and len(people) == 1 and len(previous) == 1
-                  and old and old.matcher and not old.bridged
+                  and old and old.matcher and old.bridged < self.MAX_BRIDGED_FRAMES
                   and stamp - old.stamp < self.BRIDGE_WINDOW):
                 point = old.matcher.locate(frame, stamp-old.stamp)
                 if point is None:
@@ -77,5 +83,5 @@ class FaceHistory:
                     continue
                 person.update(aim_kind='face', face_source='visual', face_box=list(shifted),
                               aim_center=list(point), face_valid_until=old.stamp+self.BRIDGE_WINDOW)
-                old.bridged = True
+                old.bridged += 1
                 self.previous.append(old)
