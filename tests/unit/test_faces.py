@@ -158,14 +158,13 @@ def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
     cam.batch = batch(4, 10.10, [face_target(250)])
     control.step(10.11)
     assert gimbal.speed == [0, 0]
-    assert control._observe_after == pytest.approx(10.23)
-    for version, stamp in ((5, 10.13), (6, 10.19), (7, 10.22)):
+    assert control._observe_after == pytest.approx(10.29)
+    for version, stamp in enumerate((10.13, 10.24, 10.28, 10.30, 10.40, 10.50, 10.60), 5):
         cam.batch = batch(version, stamp, [face_target(410)])
         control.step(stamp+.001)
         assert gimbal.speed == [0, 0]
-    for version, stamp in ((8, 10.24), (9, 10.28)):
-        cam.batch = batch(version, stamp, [face_target(410)])
-        control.step(stamp+.001)
+    cam.batch = batch(version+1, 10.65, [face_target(410)])
+    control.step(10.651)
     assert gimbal.speed == [0, -.30]
 
 
@@ -234,3 +233,39 @@ def test_horizontal_speed_increases_when_face_moves_away():
         return abs(gimbal.speed[0])
 
     assert 0 < command(620) < command(720) <= .34
+
+
+def test_stationary_tilt_overshoot_does_not_repeat_after_reversal_and_dropouts():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    cam.batch = batch(2, 10, [face_target(110)])
+    control.select(0, 2)
+
+    def publish(version, stamp, y):
+        target = face_target(y) if y is not None else face_target(kind='face_missing')
+        cam.batch = batch(version, stamp, [target])
+        control.step(stamp + .005)
+
+    publish(3, 10.07, 110)
+    assert gimbal.speed == [0, .20]
+    control.step(10.18)
+
+    # A small overshoot does not justify another 100 ms correction.
+    for version, stamp in enumerate((10.37, 10.47, 10.57, 10.67, 10.77), 4):
+        publish(version, stamp, 310)
+        assert gimbal.speed == [0, 0]
+
+    # A dropout breaks the confirmation window for a reversal.
+    for version, (stamp, y) in enumerate([(10.87, 425), (10.97, None),
+                                           (11.07, 425), (11.17, 425),
+                                           (11.27, 425), (11.37, 425)], 9):
+        publish(version, stamp, y)
+        assert gimbal.speed == [0, 0]
+    publish(15, 11.52, 425)
+    assert gimbal.speed == [0, -.30]
+    control.step(11.64)
+
+    for version, stamp in enumerate((11.84, 11.94, 12.04, 12.14, 12.24), 16):
+        publish(version, stamp, 110)
+        assert gimbal.speed == [0, 0]
+    publish(21, 12.34, 72)
+    assert gimbal.speed == [0, .20]

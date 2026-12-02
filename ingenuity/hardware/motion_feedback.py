@@ -26,9 +26,11 @@ class MotionFeedback:
         return self.velocity
 
 
-class PanReversal:
+class DirectionReversal:
     """Distinguish a target moving away from a stationary overshoot."""
-    def __init__(self):
+    def __init__(self, centered_at, reverse_at):
+        self.centered_at = centered_at
+        self.reverse_at = reverse_at
         self.last = 0
         self.reversed = False
         self.reset_evidence()
@@ -39,7 +41,7 @@ class PanReversal:
 
     def observe(self, error, stamp):
         magnitude = abs(error)
-        if magnitude <= 0.12:
+        if magnitude <= self.centered_at:
             self.opposing = None
             if self.center_since is None:
                 self.center_since = stamp
@@ -52,7 +54,7 @@ class PanReversal:
         if not self.last or side == self.last:
             self.opposing = None
             return True
-        if magnitude < 0.19:
+        if magnitude < self.reverse_at:
             self.opposing = None
             return False
         if self.opposing is None:
