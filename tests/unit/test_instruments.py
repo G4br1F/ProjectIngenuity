@@ -1,0 +1,89 @@
+import math
+import unittest
+from unittest.mock import patch
+
+from ingenuity.hardware.inclinometer import Inclinometer
+from ingenuity.hardware.pan_tracker import PanTracker
+from ingenuity.vision.tracking import TrackingManager
+
+
+class Camera:
+    def __init__(self):
+        self.publish(1, 10.0, 320)
+
+    def publish(self, version, stamp, x):
+        self.batch = {'version': version, 'captured_at': stamp, 'size': [640, 360],
+                      'objects': [{'class': 'bottle', 'center': [x, 180]}]}
+
+    def get_detection_snapshot(self):
+        return self.batch
+
+
+class Servos:
+    def pan(self, speed):
+        self.pan_speed = speed
+
+    def tilt(self, speed):
+        self.tilt_speed = speed
+
+    def stop(self):
+        self.pan(0)
+        self.tilt(0)
+
+
+class Tests(unittest.TestCase):
+    def test_inclination_zero_sign_and_stale(self):
+        imu = Inclinometer()
+        with patch('ingenuity.hardware.inclinometer.time.monotonic', return_value=10):
+            imu.update((0, 4.9, 4.9*math.sqrt(3)), 10)
+            self.assertEqual(imu.snapshot()['roll'], 30)
+            imu.zero()
+            self.assertEqual(imu.snapshot()['roll'], 0)
+        with patch('ingenuity.hardware.inclinometer.time.monotonic', return_value=12):
+            self.assertFalse(imu.snapshot()['online'])
+            with self.assertRaises(ValueError):
+                imu.zero()
+            imu.update((4.9, 0, 4.9*math.sqrt(3)), 12)
+            self.assertEqual(imu.snapshot()['pitch'], 30)
+            self.assertEqual(imu.snapshot()['roll'], -30)
+
+    def setUp(self):
+        self.camera, self.servos = Camera(), Servos()
+        self.control = PanTracker(self.camera, self.servos, TrackingManager(),
+                                  autostart=False, clock=lambda: 10)
+
+    def test_manual_pulse_expires_and_tracking_preempts(self):
+        self.control.jog('up')
+        self.assertNotEqual(self.servos.tilt_speed, 0)
+        self.control.step(10.11)
+        self.assertEqual(self.servos.tilt_speed, 0)
+        self.control.jog('left')
+        self.control.select(0, 1)
+        self.assertEqual(self.servos.pan_speed, 0)
+        with self.assertRaises(ValueError):
+            self.control.jog('right')
+        self.camera.batch = dict(self.camera.batch, version=2, objects=[])
+        self.control.step(10.1)
+        self.assertEqual(self.control.snapshot()['mode'], 'LOST')
+        with self.assertRaises(ValueError):
+            self.control.jog('up')
+        self.control.stop_tracking()
+        self.control.jog('down')
+        self.assertNotEqual(self.servos.tilt_speed, 0)
+
+    def test_pan_waits_when_target_is_already_approaching_center(self):
+        self.camera.publish(1, 10, 395)
+        self.control.select(0, 1)
+        for version, x in enumerate([386, 354], 2):
+            stamp = 10.08 + (version-2)*0.07
+            self.camera.publish(version, stamp, x)
+            self.control.step(stamp)
+        self.assertEqual(self.servos.pan_speed, 0)
+        # A stationary off-centre target must eventually receive a correction.
+        for version in range(5, 12):
+            stamp = 10.30 + (version-5)*0.07
+            self.camera.publish(version, stamp, 365)
+            self.control.step(stamp)
+            if self.servos.pan_speed:
+                break
+        self.assertNotEqual(self.servos.pan_speed, 0)

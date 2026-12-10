@@ -239,3 +239,28 @@ Per l'hardware installare le dipendenze del progetto nel venv con
 Il firmware può pubblicare su USB una riga di misure, per esempio
 `SENS {"battery_v":7.6,"charge_pct":72,"range_cm":84,"pan_deg":-12}`.
 Omettere i campi non misurati. Le misure di navigazione devono essere aggiornate entro 450 ms, quelle di batteria entro 5 s. Carica e tensione sono indipendenti. Angolo pan positivo verso destra rispetto al telaio, zero in avanti. La guida assistita associa il bersaglio selezionato, ruota per allinearsi e avanza solo con bersaglio fresco e spazio frontale oltre 45 cm. Senza le due misure di navigazione rimane in arresto. La distanza è quella del primo ostacolo frontale, non una distanza identificata dall'immagine. Per la prossima prova prevedere un sensore frontale solidale al telaio e un sensore assoluto sul pan. Gli encoder delle ruote potranno alimentare l'odometria.
+
+### Inclinometro, gimbal manuale e spegnimento
+
+La dashboard legge il GY-521 a 20 Hz dal bus I²C 6, indirizzo 0x68. Per installare le librerie nel venv usare
+`.venv/bin/python -m pip install adafruit-extended-bus adafruit-circuitpython-mpu6050`.
+Il sensore può essere assente durante l'avvio. Il servizio riprova dopo un errore I²C. Le letture scadute compaiono come indisponibili.
+
+Fissare il modulo al telaio con X verso il davanti, Y verso sinistra e Z verso l'alto. Sul robot fermo e in piano premere **Azzera in piano** per compensare una lieve inclinazione di montaggio. Lo zero vale fino al riavvio del servizio. I quadranti usano la direzione filtrata della gravità. Durante accelerazioni e frenate la lettura può variare anche a telaio in piano.
+
+I quattro pulsanti gimbal inviano un impulso per pressione. Se è selezionato un bersaglio, incluso il riaggancio, **Ferma tracking** riabilita i comandi manuali. Il pan automatico attende quando il bersaglio sta già entrando nella zona centrale e accorcia l'impulso successivo dopo una correzione ampia.
+
+**OFF** chiede conferma, ferma trazione e gimbal e invia sudo in modalità non interattiva con il comando fisso `/usr/sbin/shutdown now`. Si spegne il sistema operativo del Raspberry. Per verificare i permessi senza spegnere il robot:
+
+```bash
+systemctl show ingenuity-dashboard.service -p User -p NoNewPrivileges
+sudo -n -l /usr/sbin/shutdown now
+```
+
+Eseguire la verifica sudo con lo stesso utente del servizio. Se serve un permesso dedicato, usare `sudo visudo -f /etc/sudoers.d/ingenuity-poweroff` e inserire la seguente riga sostituendo `user` con il nome effettivo del servizio:
+
+```sudoers
+user ALL=(root) NOPASSWD: /usr/sbin/shutdown now
+```
+
+Il processo web continua a funzionare con il suo normale account. Un servizio con NoNewPrivileges=yes non può elevare i privilegi tramite sudo.

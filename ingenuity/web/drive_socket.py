@@ -22,7 +22,7 @@ async def drive_socket(ws, rt):
     await ws.accept()
     drive = rt.drive
     owner = object()
-    if drive.owner is not None or drive.mode == 'errore':
+    if rt.shutting_down or drive.owner is not None or drive.mode == 'errore':
         await ws.close(code=1013)
         return
     drive.owner = owner

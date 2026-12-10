@@ -3,6 +3,9 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 import os
+import subprocess
+from typing import Literal
+from urllib.parse import urlsplit
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +22,7 @@ from ingenuity.auth.authentication import (credentials_valid, create_access_toke
 from ingenuity.navigation.drive import Drive
 from ingenuity.web.drive_socket import drive_socket
 from ingenuity.core.system_monitor import SystemMonitor
+from ingenuity.hardware.inclinometer import Inclinometer
 from ingenuity.hardware.pan_tracker import PanTracker
 from ingenuity.vision.tracking import TrackingManager
 
@@ -29,6 +33,19 @@ ROOT = Path(__file__).resolve().parents[2]
 class Selection(BaseModel):
     index: int = Field(strict=True, ge=0)
     version: int = Field(strict=True, ge=0)
+
+
+class Jog(BaseModel):
+    direction: Literal['up', 'down', 'left', 'right']
+
+
+class PowerOff(BaseModel):
+    confirm: Literal['shutdown']
+
+
+def system_shutdown():
+    subprocess.run(['/usr/bin/sudo', '-n', '/usr/sbin/shutdown', 'now'],
+                   check=True, capture_output=True, timeout=5)
 
 
 def make_camera():
@@ -51,17 +68,23 @@ def telemetry(runtime):
     data['camera_data'] = {**state, 'objects': batch['objects'], 'version': batch['version']}
     data['tracking'] = runtime.controller.snapshot() if runtime.controller else {
         **runtime.tracker.snapshot(), 'actuation': 'disabled', 'error': runtime.gimbal_error}
+    data['inclination'] = runtime.imu.snapshot()
+    data['shutting_down'] = runtime.shutting_down
     data['drive'] = runtime.drive_status
     return data
 
 
-def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_factory=Drive):
+def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_factory=Drive,
+               imu_factory=Inclinometer, shutdown=system_shutdown):
     @asynccontextmanager
     async def lifespan(app):
         load_dotenv(ROOT/'.env')
         validate_configuration()
         rt = SimpleNamespace(camera=None, gimbal=None, controller=None, tracker=TrackingManager(),
                              camera_error=None, gimbal_error=None)
+        rt.shutting_down = False
+        rt.imu = imu_factory()
+        rt.imu.start()
         rt.drive = drive_factory()
         rt.drive.open()
         def sample_drive():
@@ -83,23 +106,22 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
             except Exception as exc:
                 rt.camera_error = str(exc)
                 log.exception('Camera non disponibile')
-            if rt.camera is not None:
-                try:
-                    rt.gimbal = await asyncio.to_thread(gimbal_factory)
-                    rt.controller = PanTracker(rt.camera, rt.gimbal, rt.tracker)
-                except Exception as exc:
-                    rt.gimbal_error = str(exc)
-                    log.exception('Gimbal non disponibile: tracking disabilitato')
-                    if rt.gimbal is not None:
-                        await asyncio.to_thread(rt.gimbal.close)
-                        rt.gimbal = None
+            try:
+                rt.gimbal = await asyncio.to_thread(gimbal_factory)
+                rt.controller = PanTracker(rt.camera, rt.gimbal, rt.tracker)
+            except Exception as exc:
+                rt.gimbal_error = str(exc)
+                log.exception('Gimbal non disponibile: tracking disabilitato')
+                if rt.gimbal is not None:
+                    await asyncio.to_thread(rt.gimbal.close)
+                    rt.gimbal = None
             yield
         finally:
             sampler.cancel()
             await asyncio.gather(sampler, return_exceptions=True)
             rt.drive.close()
             # Each resource is closed even when another cleanup fails.
-            for resource, method in ((rt.controller,'stop'), (rt.gimbal,'close'), (rt.camera,'stop')):
+            for resource, method in ((rt.imu,'close'), (rt.controller,'stop'), (rt.gimbal,'close'), (rt.camera,'stop')):
                 if resource is not None:
                     try:
                         await asyncio.to_thread(getattr(resource,method))
@@ -118,6 +140,46 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         if value is None:
             raise HTTPException(503,'Gimbal o camera non disponibili')
         return value
+
+    def require_running(rt):
+        if rt.shutting_down:
+            raise HTTPException(409, 'Spegnimento in corso')
+
+    @app.post('/api/gimbal/jog', dependencies=[Depends(get_current_user)])
+    async def jog(command: Jog, request: Request):
+        require_running(runtime(request))
+        try:
+            controller(request).jog(command.direction)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {'success': True}
+
+    @app.post('/api/inclination/zero', dependencies=[Depends(get_current_user)])
+    async def zero(request: Request):
+        try:
+            runtime(request).imu.zero()
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {'success': True}
+
+    @app.post('/api/system/shutdown', dependencies=[Depends(get_current_user)], status_code=202)
+    async def power_off(command: PowerOff, request: Request):
+        origin = request.headers.get('origin')
+        if origin and urlsplit(origin).netloc != request.headers.get('host'):
+            raise HTTPException(403, 'Origine non consentita')
+        rt = runtime(request)
+        require_running(rt)
+        rt.shutting_down = True
+        try:
+            rt.drive.stop()
+            if rt.controller:
+                rt.controller.stop_tracking()
+            await asyncio.to_thread(shutdown)
+        except Exception as exc:
+            rt.shutting_down = False
+            log.exception('Spegnimento fallito')
+            raise HTTPException(503, 'Spegnimento fallito. Controlla il servizio e il permesso sudo per shutdown now.') from exc
+        return {'success': True}
 
     @app.get('/login')
     async def login_page(request: Request):
@@ -158,6 +220,9 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
 
     @app.post('/api/tracking/select',dependencies=[Depends(get_current_user)])
     async def tracking_select(selection: Selection, request: Request):
+        require_running(runtime(request))
+        if runtime(request).camera is None:
+            raise HTTPException(503, 'Camera non disponibile')
         runtime(request).drive.stop()
         try:
             state = controller(request).select(selection.index,selection.version)

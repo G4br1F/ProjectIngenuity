@@ -158,3 +158,35 @@ def test_drive_requires_login_and_releases_on_disconnect(client):
             with pytest.raises(WebSocketDisconnect):
                 other.receive_json()
     assert drive.action == 'stop' and drive.owner is None
+
+def test_manual_gimbal_and_sensor_auth(client):
+    for path, body in [('/api/gimbal/jog', {'direction': 'up'}),
+                       ('/api/inclination/zero', {}),
+                       ('/api/system/shutdown', {'confirm': 'shutdown'})]:
+        assert client.post(path, json=body).status_code == 401
+    login(client)
+    assert 'inclination' in client.get('/api/status').json()
+    assert client.post('/api/gimbal/jog', json={'direction': 'right'}).status_code == 200
+    assert client.post('/api/gimbal/jog', json={'direction': 'spin'}).status_code == 422
+    client.camera.batch = batch(stamp=time.monotonic())
+    assert client.post('/api/tracking/select', json={'index': 0, 'version': 1}).status_code == 200
+    assert client.post('/api/gimbal/jog', json={'direction': 'down'}).status_code == 409
+
+
+def test_poweroff_stops_motion_and_rejects_repeated_requests(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setenv('JWT_SECRET', 'a'*48)
+    monkeypatch.setenv('ROBOT_PASSWORD', 'test-only-password')
+    shutdown = Mock(side_effect=[PermissionError(), None])
+    with TestClient(create_app(WebCamera, Gimbal, shutdown=shutdown)) as client:
+        login(client)
+        path, body = '/api/system/shutdown', {'confirm': 'shutdown'}
+        assert client.post(path, json={}).status_code == 422
+        assert client.post(path, json=body, headers={'origin':'https://example.invalid'}).status_code == 403
+        assert client.post(path, json=body).status_code == 503
+        client.post('/api/gimbal/jog', json={'direction':'up'})
+        assert client.post(path, json=body).status_code == 202
+        assert client.app.state.runtime.gimbal.speed == [0, 0]
+        assert client.post('/api/gimbal/jog', json={'direction':'up'}).status_code == 409
+        assert client.post(path, json=body).status_code == 409
+        assert shutdown.call_count == 2

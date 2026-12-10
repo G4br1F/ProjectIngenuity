@@ -7,12 +7,24 @@
 </head>
 <body>
 <header><h1>Ingenuity</h1><span id="connection-status">OFFLINE</span>
+<button class="stop" type="button" id="power-off" disabled>⏻ OFF</button>
 <form action="/logout" method="post"><button>Esci</button></form></header>
+<p id="power-state" role="status"></p>
 <main>
 <section class="pilot">
   <div class="bar"><h2>Videocamera</h2><button id="refresh-video">Ricollega video</button></div>
   <img id="live-video" src="/video_feed" alt="Vista dalla videocamera del robot">
   <p id="video-message" role="status"></p>
+  <div class="gimbal-panel">
+    <h2>Gimbal manuale</h2>
+    <div class="gimbal-keys" aria-label="Movimento gimbal a piccoli passi">
+      <button data-jog="left" disabled>← Sinistra</button>
+      <button data-jog="up" disabled>↑ Su</button>
+      <button data-jog="down" disabled>↓ Giù</button>
+      <button data-jog="right" disabled>Destra →</button>
+    </div>
+    <p id="jog-state" role="status">In attesa della gimbal</p>
+  </div>
   <div class="bar"><h2>Guida manuale</h2><strong id="drive-mode">—</strong></div>
   <p>Tieni premuto per muovere il telaio. Rilascia per fermarlo.</p>
   <div class="pad">
@@ -23,6 +35,7 @@
   <p id="drive-message" role="status"></p>
 </section>
 <div class="side">
+{% include 'inclinometer.html' %}
 <section><h2>Telemetria</h2>
   {% for title, items in [
     ('Alimentazione', [('Tensione batteria','voltage'),('Carica','charge')]),

@@ -14,6 +14,7 @@ function connection(online) {
     byId('connection-status')?.classList.toggle('connected', online);
     byId('connection-status')?.classList.toggle('disconnected', !online);
     if (!online) {
+        instrumentStatus(null);
         releaseDrive();
         document.querySelectorAll('[data-drive]').forEach(button => { button.disabled = true; });
         renderedKey = null;
@@ -89,6 +90,7 @@ function updateObjects(camera, tracking) {
 function updateDashboard(data) {
     lastMessage = Date.now();
     connection(true);
+    instrumentStatus(data);
     setText('cpu-value', `${Number(data.cpu).toFixed(1)}%`);
     setText('ram-value', `${Number(data.ram).toFixed(1)}%`);
     setText('temperature-value', data.temperature == null ? '--' : `${Number(data.temperature).toFixed(1)} °C`);
@@ -111,7 +113,7 @@ function updateDashboard(data) {
     setText('motors-status', directions[drive.action] ?? '—');
     setText('drive-message', drive.reason);
     document.querySelectorAll('[data-drive]').forEach(button => {
-        button.disabled = drive.mode === 'errore' || !camera.online
+        button.disabled = powerPending || data.shutting_down || drive.mode === 'errore' || !camera.online
             || (button.dataset.drive === 'approach' && tracking.mode !== 'TRACKING');
     });
     setText('camera-status', camera.online ? 'online' : 'offline');
@@ -222,5 +224,59 @@ let videoFailed = false;
 video.onerror = () => { videoFailed = true; releaseDrive(); setText('video-message', 'Stream interrotto. Premi Ricollega video.'); };
 video.onload = () => { videoFailed = false; setText('video-message', ''); };
 byId('refresh-video').onclick = () => { releaseDrive(); videoFailed = false; video.src = '/video_feed?t=' + Date.now(); };
+let powerPending = false;
+let jogPending = false;
+
+function instrumentStatus(data) {
+    const stopped = !data || powerPending || data.shutting_down;
+    const manual = !stopped && data.tracking?.actuation === 'enabled' && data.tracking.mode === 'IDLE';
+    document.querySelectorAll('[data-jog]').forEach(button => { button.disabled = !manual || jogPending; });
+    const tracking = data?.tracking;
+    setText('jog-state', manual ? 'Un piccolo movimento per pressione'
+        : tracking && tracking.mode !== 'IDLE' ? 'Ferma il tracking per comandare la gimbal'
+        : 'Controllo manuale indisponibile');
+    byId('power-off').disabled = Boolean(stopped);
+    if (data?.shutting_down) setText('power-state', 'Spegnimento del Raspberry in corso…');
+    const imu = data?.inclination;
+    for (const axis of ['roll', 'pitch']) {
+        const angle = imu?.[axis];
+        const available = imu?.online && Number.isFinite(angle);
+        byId(axis + '-vehicle').style.visibility = available ? 'visible' : 'hidden';
+        const rotation = axis === 'pitch' ? -angle : angle;
+        if (available) byId(axis + '-vehicle').setAttribute('transform', 'rotate(' + rotation + ' 100 80)');
+        setText(axis + '-degrees', available ? angle.toFixed(1).replace('.', ',') + '°' : '—');
+    }
+    byId('inclination-zero').disabled = Boolean(stopped || !imu?.online);
+    setText('inclination-state', imu?.online ? 'GY-521 · sul telaio' : 'GY-521 · lettura indisponibile');
+}
+
+document.querySelectorAll('[data-jog]').forEach(button => {
+    button.addEventListener('click', async () => {
+        if (button.disabled || jogPending) return;
+        jogPending = true;
+        try {
+            await trackingRequest('/api/gimbal/jog', {direction: button.dataset.jog});
+        } catch (error) { message(error.message); }
+        finally { jogPending = false; }
+    });
+});
+byId('inclination-zero').onclick = async () => {
+    try { await trackingRequest('/api/inclination/zero'); }
+    catch (error) { message(error.message); }
+};
+byId('power-off').onclick = async () => {
+    if (powerPending || !window.confirm('Fermare i motori e spegnere il Raspberry Pi?')) return;
+    powerPending = true;
+    releaseDrive();
+    instrumentStatus(null);
+    setText('power-state', 'Invio del comando di spegnimento…');
+    try {
+        await trackingRequest('/api/system/shutdown', {confirm: 'shutdown'});
+        setText('power-state', 'Spegnimento del Raspberry in corso…');
+    } catch (error) {
+        powerPending = false;
+        setText('power-state', error.message);
+    }
+};
 connection(false);
 connectWebSocket();

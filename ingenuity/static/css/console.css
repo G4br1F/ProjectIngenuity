@@ -13,3 +13,18 @@ dl{margin:.4rem 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap
 #ai-object-list{display:grid;gap:.4rem;margin:.7rem 0;max-height:18rem;overflow:auto}.ai-object-item{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 .bar+[data-drive]{margin-top:.7rem}.connected{color:#82dece}.disconnected{color:#f5b5a7}
 @media(max-width:800px){main{grid-template-columns:1fr}}
+
+.gimbal-panel { border-block: 1px solid #354550; padding: 1rem 0 .55rem; margin: 1rem 0; }
+.gimbal-keys { display: flex; flex-wrap: wrap; gap: .4rem; margin: .55rem 0; }
+#power-state:not(:empty) { text-align: center; padding: .5rem; }
+#power-state:empty { display: none; }
+.gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-top: .8rem; }
+.gauge { margin: 0; padding: .7rem .25rem .6rem; border-radius: .55rem; background: #10191c; text-align: center; }
+.gauge figcaption { color: #d3ded7; font-weight: 600; }
+.gauge svg { display: block; width: 100%; max-height: 135px; }
+.gauge output { display: block; color: #ffd48b; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.gauge .arc, .gauge .tick, .gauge .horizon { fill: none; stroke: #8d9996; stroke-width: 1.5; }
+.gauge .horizon { stroke-dasharray: 4 3; }
+.vehicle { fill: #f0b666; visibility: hidden; }
+.vehicle .glass { fill: #244448; }
+.vehicle .tyres { fill: #718084; }

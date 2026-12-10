@@ -1,0 +1,32 @@
+<section class="inclinometer" aria-labelledby="inclination-title">
+  <div class="bar"><h2 id="inclination-title">Inclinometro</h2>
+    <button id="inclination-zero" type="button" disabled>Azzera in piano</button>
+  </div>
+  <div class="gauges">
+  {% for axis, title in [('roll', 'Rollio'), ('pitch', 'Beccheggio')] %}
+    <figure class="gauge" id="{{ axis }}-gauge">
+      <figcaption>{{ title }}</figcaption>
+      <svg viewBox="0 0 200 112" aria-hidden="true">
+        <path class="arc" d="M25 67 A83 83 0 0 1 175 67"/>
+        {% for angle in [-60,-45,-30,-15,0,15,30,45,60] %}
+          <path class="tick" d="M100 19 v7" transform="rotate({{ angle }} 100 102)"/>
+        {% endfor %}
+        <path class="horizon" d="M10 80 H190"/>
+        <g class="vehicle" id="{{ axis }}-vehicle">
+          {% if axis == 'roll' %}
+            <path d="M67 74 V64 L73 61 L78 45 Q80 42 84 42 H115 Q120 42 122 47 L126 61 L132 64 V74 Z"/>
+            <path class="glass" d="M78 59 L82 47 H116 L121 59 Z"/>
+            <path class="tyres" d="M70 73 h10 v7 H70z M120 73 h10 v7 h-10z"/>
+          {% else %}
+            <path d="M51 71 V59 L58 57 V46 Q58 43 63 43 H103 L116 55 L140 59 L146 65 V72 Z"/>
+            <path class="glass" d="M65 47 H82 V55 H65 Z M87 47 H102 L111 55 H87 Z"/>
+            <circle class="tyres" cx="70" cy="72" r="8"/><circle class="tyres" cx="129" cy="72" r="8"/>
+          {% endif %}
+        </g>
+      </svg>
+      <output id="{{ axis }}-degrees">—</output>
+    </figure>
+  {% endfor %}
+  </div>
+  <p id="inclination-state">In attesa del GY-521</p>
+</section>
