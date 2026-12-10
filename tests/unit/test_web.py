@@ -127,3 +127,34 @@ def test_cleanup_continues_when_gimbal_close_fails(monkeypatch):
     gimbal.close=failed
     with TestClient(create_app(lambda:camera,lambda:gimbal)):pass
     assert camera.closed
+
+def test_stream_returns_a_complete_mjpeg_part(client):
+    from ingenuity.vision.camera import Camera as RobotCamera
+    login(client)
+    frames = iter([True, False])
+    client.camera.is_running = lambda: next(frames)
+    jpeg = b'\xff\xd8mock-frame\xff\xd9'
+    client.camera.next_jpeg = lambda last, timeout: (1, jpeg)
+    client.camera.multipart = RobotCamera.multipart
+    response = client.get('/video_feed')
+    assert response.status_code == 200
+    assert 'boundary=frame' in response.headers['content-type']
+    assert response.content == RobotCamera.multipart(jpeg)
+
+
+def test_drive_requires_login_and_releases_on_disconnect(client):
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect('/ws/drive'):
+            pass
+    assert client.post('/api/drive/stop').status_code == 401
+    login(client)
+    with client.websocket_connect('/ws/drive') as socket:
+        tick = socket.receive_json()['tick']
+        socket.send_json({'tick': tick, 'action': 'forward'})
+        socket.receive_json()
+        drive = client.app.state.runtime.drive
+        assert drive.mode == 'simulazione' and drive.action == 'forward'
+        with client.websocket_connect('/ws/drive') as other:
+            with pytest.raises(WebSocketDisconnect):
+                other.receive_json()
+    assert drive.action == 'stop' and drive.owner is None

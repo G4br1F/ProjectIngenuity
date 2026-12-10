@@ -14,6 +14,8 @@ function connection(online) {
     byId('connection-status')?.classList.toggle('connected', online);
     byId('connection-status')?.classList.toggle('disconnected', !online);
     if (!online) {
+        releaseDrive();
+        document.querySelectorAll('[data-drive]').forEach(button => { button.disabled = true; });
         renderedKey = null;
         setText('robot-status', 'Offline');
         setText('camera-status', 'stato sconosciuto');
@@ -38,16 +40,25 @@ function updateObjects(camera, tracking) {
     const container = byId('ai-object-list');
     if (!container) return;
     const key = `${camera.version}:${camera.ai_online}:${tracking.actuation}`;
-    if (key === renderedKey) return;
+    if (key === renderedKey || container.matches(':active')) return;
     renderedKey = key;
-    container.replaceChildren();
+    if (!Array.isArray(camera.objects) || camera.objects.length === 0)
+        container.replaceChildren();
     const detections = Array.isArray(camera.objects) ? camera.objects : [];
     displayedVersion = camera.version;
     if (!detections.length) {
         container.textContent = 'Nessun oggetto rilevato';
         return;
     }
+    if (!container.firstElementChild) container.textContent = '';
+    while (container.children.length > detections.length) container.lastElementChild.remove();
     detections.forEach((detection, index) => {
+        const existing = container.children[index];
+        if (existing) {
+            existing.firstChild.textContent = detection.class + ' ' + (Number(detection.confidence)*100).toFixed(1) + '%';
+            existing.lastChild.disabled = !camera.ai_online || tracking.actuation !== 'enabled';
+            return;
+        }
         const row = document.createElement('div');
         row.className = 'ai-object-item';
         const label = document.createElement('span');
@@ -57,8 +68,12 @@ function updateObjects(camera, tracking) {
         button.type = 'button';
         button.textContent = 'SEGUI';
         button.disabled = !camera.ai_online || tracking.actuation !== 'enabled';
-        const version = displayedVersion;
-        button.addEventListener('click', async () => {
+        let pressedVersion;
+        button.addEventListener('pointerdown', () => { pressedVersion = displayedVersion; });
+        button.addEventListener('pointercancel', () => { pressedVersion = undefined; });
+        button.addEventListener('click', async event => {
+            const version = event.detail && pressedVersion !== undefined ? pressedVersion : displayedVersion;
+            pressedVersion = undefined;
             button.disabled = true;
             try {
                 const result = await trackingRequest('/api/tracking/select', {index, version});
@@ -83,8 +98,22 @@ function updateDashboard(data) {
     setText('robot-status', 'Online');
     const tracking = data.tracking ?? {};
     const camera = data.camera_data ?? {};
-    setText('robot-mode', tracking.mode === 'TRACKING' ? 'tracking' : 'manual');
-    setText('motors-status', tracking.pan_speed || tracking.tilt_speed ? 'comando movimento attivo' : 'standby');
+    const drive = data.drive ?? {};
+    const measure = (key, unit, decimals = 0) => Number.isFinite(drive[key])
+        ? drive[key].toFixed(decimals) + ' ' + unit : 'N/D';
+    setText('voltage', measure('battery_v', 'V', 2));
+    setText('charge', measure('charge_pct', '%'));
+    setText('distance', measure('range_cm', 'cm'));
+    setText('pan-angle', measure('pan_deg', '°'));
+    setText('disk', data.disk + '%');
+    setText('video-fps', Number(camera.fps ?? 0).toFixed(1) + ' FPS');
+    setText('drive-mode', drive.mode ?? '—');
+    setText('motors-status', directions[drive.action] ?? '—');
+    setText('drive-message', drive.reason);
+    document.querySelectorAll('[data-drive]').forEach(button => {
+        button.disabled = drive.mode === 'errore' || !camera.online
+            || (button.dataset.drive === 'approach' && tracking.mode !== 'TRACKING');
+    });
     setText('camera-status', camera.online ? 'online' : 'offline');
     byId('camera-status')?.classList.toggle('status-ok', Boolean(camera.online));
     setText('ai-status', camera.ai_online ? 'online' : 'offline');
@@ -138,5 +167,60 @@ window.addEventListener('pagehide', () => {
     clearTimeout(reconnectTimer);
     socket?.close();
 });
+
+
+const directions = {stop:'Ferme', forward:'Avanti', reverse:'Indietro', left:'Sinistra',
+    right:'Destra', turn_left:'Rotazione a sinistra', turn_right:'Rotazione a destra'};
+let driveSocket = null;
+function releaseDrive() {
+    const ws = driveSocket;
+    driveSocket = null;
+    ws?.close();
+}
+function holdDrive(button) {
+    if (videoFailed || driveSocket || button.disabled || Date.now() - lastMessage > 1500) return;
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/drive`);
+    driveSocket = ws;
+    ws.onmessage = event => {
+        if (driveSocket !== ws || videoFailed || document.hidden || button.disabled || Date.now()-lastMessage > 1500) {
+            ws.close();
+            return;
+        }
+        ws.send(JSON.stringify({tick: JSON.parse(event.data).tick, action: button.dataset.drive}));
+    };
+    ws.onclose = event => {
+        if (driveSocket === ws) driveSocket = null;
+        if (event.code === 1013) message('Controller occupato o seriale non disponibile');
+    };
+}
+document.querySelectorAll('[data-drive]').forEach(button => {
+    button.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        button.setPointerCapture(event.pointerId);
+        holdDrive(button);
+    });
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'])
+        button.addEventListener(name, releaseDrive);
+    button.addEventListener('keydown', event => {
+        if (!event.repeat && [' ', 'Enter'].includes(event.key)) {
+            event.preventDefault();
+            holdDrive(button);
+        }
+    });
+    button.addEventListener('keyup', releaseDrive);
+});
+window.addEventListener('blur', releaseDrive);
+window.addEventListener('pagehide', releaseDrive);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseDrive(); });
+byId('drive-stop').onclick = async () => {
+    releaseDrive();
+    try { await trackingRequest('/api/drive/stop'); }
+    catch (error) { message(error.message); }
+};
+const video = byId('live-video');
+let videoFailed = false;
+video.onerror = () => { videoFailed = true; releaseDrive(); setText('video-message', 'Stream interrotto. Premi Ricollega video.'); };
+video.onload = () => { videoFailed = false; setText('video-message', ''); };
+byId('refresh-video').onclick = () => { releaseDrive(); videoFailed = false; video.src = '/video_feed?t=' + Date.now(); };
 connection(false);
 connectWebSocket();

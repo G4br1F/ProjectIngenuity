@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,8 @@ from pydantic import BaseModel, Field
 
 from ingenuity.auth.authentication import (credentials_valid, create_access_token,
     get_current_user, validate_configuration, verify_access_token)
+from ingenuity.navigation.drive import Drive
+from ingenuity.web.drive_socket import drive_socket
 from ingenuity.core.system_monitor import SystemMonitor
 from ingenuity.hardware.pan_tracker import PanTracker
 from ingenuity.vision.tracking import TrackingManager
@@ -48,16 +51,31 @@ def telemetry(runtime):
     data['camera_data'] = {**state, 'objects': batch['objects'], 'version': batch['version']}
     data['tracking'] = runtime.controller.snapshot() if runtime.controller else {
         **runtime.tracker.snapshot(), 'actuation': 'disabled', 'error': runtime.gimbal_error}
+    data['drive'] = runtime.drive_status
     return data
 
 
-def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal):
+def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_factory=Drive):
     @asynccontextmanager
     async def lifespan(app):
         load_dotenv(ROOT/'.env')
         validate_configuration()
         rt = SimpleNamespace(camera=None, gimbal=None, controller=None, tracker=TrackingManager(),
                              camera_error=None, gimbal_error=None)
+        rt.drive = drive_factory()
+        rt.drive.open()
+        def sample_drive():
+            rt.drive.poll()
+            rt.drive_status = {'mode': rt.drive.mode, 'action': rt.drive.action,
+                               'reason': rt.drive.reason, **rt.drive.readings(time.monotonic())}
+
+        async def sample_loop():
+            while True:
+                sample_drive()
+                await asyncio.sleep(0.05)
+
+        sample_drive()
+        sampler = asyncio.create_task(sample_loop())
         app.state.runtime = rt
         try:
             try:
@@ -77,6 +95,9 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal):
                         rt.gimbal = None
             yield
         finally:
+            sampler.cancel()
+            await asyncio.gather(sampler, return_exceptions=True)
+            rt.drive.close()
             # Each resource is closed even when another cleanup fails.
             for resource, method in ((rt.controller,'stop'), (rt.gimbal,'close'), (rt.camera,'stop')):
                 if resource is not None:
@@ -116,6 +137,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal):
 
     @app.post('/logout',dependencies=[Depends(get_current_user)])
     async def logout(request: Request):
+        runtime(request).drive.stop()
         if runtime(request).controller:
             runtime(request).controller.stop_tracking()
         response = RedirectResponse('/login',status_code=303)
@@ -136,6 +158,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal):
 
     @app.post('/api/tracking/select',dependencies=[Depends(get_current_user)])
     async def tracking_select(selection: Selection, request: Request):
+        runtime(request).drive.stop()
         try:
             state = controller(request).select(selection.index,selection.version)
         except ValueError as exc:
@@ -144,6 +167,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal):
 
     @app.post('/api/tracking/stop',dependencies=[Depends(get_current_user)])
     async def tracking_stop(request: Request):
+        runtime(request).drive.stop()
         return {'success':True,'tracking':controller(request).stop_tracking()}
 
     @app.get('/api/tracking/status',dependencies=[Depends(get_current_user)])
@@ -173,6 +197,15 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal):
                     yield camera.multipart(jpeg)
         return StreamingResponse(frames(),media_type='multipart/x-mixed-replace; boundary=frame',
             headers={'Cache-Control':'no-cache, no-store, must-revalidate','X-Accel-Buffering':'no'})
+
+    @app.websocket('/ws/drive')
+    async def websocket_drive(websocket: WebSocket):
+        await drive_socket(websocket, websocket.app.state.runtime)
+
+    @app.post('/api/drive/stop', dependencies=[Depends(get_current_user)])
+    async def drive_stop(request: Request):
+        runtime(request).drive.stop()
+        return {'success': True}
 
     @app.websocket('/ws/status')
     async def websocket_status(websocket: WebSocket):

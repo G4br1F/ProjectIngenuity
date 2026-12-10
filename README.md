@@ -228,3 +228,14 @@ frontale puo perdere volti ruotati, piccoli o poco illuminati. Verificare precis
 FPS di inferenza e temperatura sul Raspberry prima di introdurre una ricerca
 verticale limitata. Per tornare al tracking del corpo impostare TRACK_FACE_ENABLED=0
 e riavviare il servizio.
+
+### ING-008 · Guida del telaio
+
+La dashboard apre un solo stream MJPEG. I pulsanti della guida richiedono pressione continua, con tastiera, mouse o touch. Senza DRIVE_PORT le ruote lavorano in simulazione. La perdita del collegamento, il rilascio del comando e STOP interrompono il rinnovo della velocità. Usare un solo worker Uvicorn.
+
+Per l'hardware installare le dipendenze del progetto nel venv con
+`python -m pip install -e '.[hardware]'`. Impostare nel file .env DRIVE_PORT al percorso stabile USB di Arduino e DRIVE_WHEEL_MAP alla sequenza fisica per M1…M4. Gli indici 1,2,3,4 indicano anteriore sinistra, anteriore destra, posteriore sinistra, posteriore destra in configurazione mecanum X. Un indice negativo inverte il verso. Verificare su supporto i quattro versi e il watchdog del firmware prima della prova a terra. La seriale usa 115200 baud, righe V con quattro RPM, limite 12 RPM e stop s. Nessun caricamento firmware automatico.
+
+Il firmware può pubblicare su USB una riga di misure, per esempio
+`SENS {"battery_v":7.6,"charge_pct":72,"range_cm":84,"pan_deg":-12}`.
+Omettere i campi non misurati. Le misure di navigazione devono essere aggiornate entro 450 ms, quelle di batteria entro 5 s. Carica e tensione sono indipendenti. Angolo pan positivo verso destra rispetto al telaio, zero in avanti. La guida assistita associa il bersaglio selezionato, ruota per allinearsi e avanza solo con bersaglio fresco e spazio frontale oltre 45 cm. Senza le due misure di navigazione rimane in arresto. La distanza è quella del primo ostacolo frontale, non una distanza identificata dall'immagine. Per la prossima prova prevedere un sensore frontale solidale al telaio e un sensore assoluto sul pan. Gli encoder delle ruote potranno alimentare l'odometria.

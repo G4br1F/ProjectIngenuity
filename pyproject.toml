@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 vision = ["ultralytics>=8.4,<9", "ncnn>=1.0", "opencv-python>=4.10,<5", "numpy>=1.26,<3", "PyYAML>=6,<7"]
-hardware = ["Adafruit-Blinka>=8,<9", "adafruit-circuitpython-pca9685>=3,<4"]
+hardware = ["pyserial>=3.5,<4", "Adafruit-Blinka>=8,<9", "adafruit-circuitpython-pca9685>=3,<4"]
 test = ["pytest>=8,<10", "httpx>=0.27,<1", "opencv-python>=4.10,<5", "numpy>=1.26,<3", "PyYAML>=6,<7"]
 
 [tool.setuptools.packages.find]
