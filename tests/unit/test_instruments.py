@@ -52,6 +52,16 @@ class Tests(unittest.TestCase):
         self.control = PanTracker(self.camera, self.servos, TrackingManager(),
                                   autostart=False, clock=lambda: 10)
 
+    def test_manual_up_uses_extra_breakaway_only_for_ascent(self):
+        for polarity, up, down in [(-1, 0.28, -0.30), (1, -0.38, 0.20)]:
+            self.control.tilt_direction = polarity
+            self.control.jog('up')
+            self.assertAlmostEqual(self.servos.tilt_speed, up)
+            self.control.step(10.101)
+            self.assertEqual(self.servos.tilt_speed, 0)
+            self.control.jog('down')
+            self.assertAlmostEqual(self.servos.tilt_speed, down)
+
     def test_manual_pulse_expires_and_tracking_preempts(self):
         self.control.jog('up')
         self.assertNotEqual(self.servos.tilt_speed, 0)

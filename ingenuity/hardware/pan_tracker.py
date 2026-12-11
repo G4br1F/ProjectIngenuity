@@ -144,6 +144,9 @@ class PanTracker:
             polarity = self.pan_direction if axis == 0 else self.tilt_direction
             positive = sign * polarity > 0
             speed = 0.20 if positive else (-0.34 if axis == 0 else -0.30)
+            if direction == 'up':
+                # Extra breakaway torque against the camera load, for one bounded jog.
+                speed += math.copysign(0.08, speed)
             self._needs_stop = True
             (self.gimbal.pan if axis == 0 else self.gimbal.tilt)(speed)
             self._speed[axis] = speed
