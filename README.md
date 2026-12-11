@@ -250,17 +250,11 @@ Fissare il modulo al telaio con X verso il davanti, Y verso sinistra e Z verso l
 
 I quattro pulsanti gimbal inviano un impulso per pressione. Se è selezionato un bersaglio, incluso il riaggancio, **Ferma tracking** riabilita i comandi manuali. Il pan automatico attende quando il bersaglio sta già entrando nella zona centrale e accorcia l'impulso successivo dopo una correzione ampia.
 
-**OFF** chiede conferma, ferma trazione e gimbal e invia sudo in modalità non interattiva con il comando fisso `/usr/sbin/shutdown now`. Si spegne il sistema operativo del Raspberry. Per verificare i permessi senza spegnere il robot:
+**OFF** chiede conferma, ferma trazione e gimbal e richiede lo spegnimento a systemd-logind. Sul Raspberry con Debian Trixie installare una volta la regola polkit del servizio:
 
 ```bash
-systemctl show ingenuity-dashboard.service -p User -p NoNewPrivileges
-sudo -n -l /usr/sbin/shutdown now
+sudo install -o root -g root -m 0644 deploy/49-ingenuity-poweroff.rules /etc/polkit-1/rules.d/49-ingenuity-poweroff.rules
+sudo systemctl restart ingenuity-dashboard.service
 ```
 
-Eseguire la verifica sudo con lo stesso utente del servizio. Se serve un permesso dedicato, usare `sudo visudo -f /etc/sudoers.d/ingenuity-poweroff` e inserire la seguente riga sostituendo `user` con il nome effettivo del servizio:
-
-```sudoers
-user ALL=(root) NOPASSWD: /usr/sbin/shutdown now
-```
-
-Il processo web continua a funzionare con il suo normale account. Un servizio con NoNewPrivileges=yes non può elevare i privilegi tramite sudo.
+Serve il pacchetto Debian `polkitd`. La regola autorizza solo il processo del servizio dashboard, anche quando una sessione SSH è aperta. Per controllare senza spegnere, aprire `/api/system/power-check` nel browser già autenticato: `autorizzazione_logind: true` indica che logind accetta la richiesta. Le installazioni con il precedente permesso sudo per `/usr/sbin/shutdown now` possono continuare a usarlo come fallback. In caso di errore consultare `journalctl -u ingenuity-dashboard.service -n 40 --no-pager`.

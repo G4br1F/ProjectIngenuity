@@ -43,9 +43,29 @@ class PowerOff(BaseModel):
     confirm: Literal['shutdown']
 
 
+def login_manager(*args):
+    return subprocess.run(
+        ['/usr/bin/busctl', '--system', '--allow-interactive-authorization=no',
+         'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
+         'org.freedesktop.login1.Manager', *args],
+        check=True, capture_output=True, text=True, timeout=5)
+
+
+def power_method():
+    try:
+        if login_manager('CanPowerOff').stdout.strip() == 's "yes"':
+            return 'logind'
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return 'sudo'
+
+
 def system_shutdown():
-    subprocess.run(['/usr/bin/sudo', '-n', '/usr/sbin/shutdown', 'now'],
-                   check=True, capture_output=True, timeout=5)
+    if power_method() == 'logind':
+        login_manager('PowerOff', 'b', 'false')
+    else:
+        subprocess.run(['/usr/bin/sudo', '-n', '/usr/sbin/shutdown', 'now'],
+                       check=True, capture_output=True, timeout=5)
 
 
 def make_camera():
@@ -162,6 +182,11 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
             raise HTTPException(503, str(exc)) from exc
         return {'success': True}
 
+    @app.get('/api/system/power-check', dependencies=[Depends(get_current_user)])
+    async def power_check():
+        method = await asyncio.to_thread(power_method)
+        return {'autorizzazione_logind': method == 'logind', 'metodo': method}
+
     @app.post('/api/system/shutdown', dependencies=[Depends(get_current_user)], status_code=202)
     async def power_off(command: PowerOff, request: Request):
         origin = request.headers.get('origin')
@@ -178,7 +203,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         except Exception as exc:
             rt.shutting_down = False
             log.exception('Spegnimento fallito')
-            raise HTTPException(503, 'Spegnimento fallito. Controlla il servizio e il permesso sudo per shutdown now.') from exc
+            raise HTTPException(503, 'Spegnimento fallito. Controlla il permesso di spegnimento del servizio e i log della dashboard.') from exc
         return {'success': True}
 
     @app.get('/login')
