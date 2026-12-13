@@ -43,16 +43,22 @@ function renderSignals(state, stopping = false) {
     const ready = state?.ready && !stopping && !powerPending;
     setText('signal-state', !state || stopping || powerPending ? '—' :
         ready ? 'Pronti' : state.enabled ? 'Errore GPIO' : 'Disattivati');
+    const lights = state?.lights_enabled !== false;
+    setText('signal-title', lights ? 'Luci e buzzer' : 'Buzzer');
     const light = state?.light;
     setText('ambient', 'Luce ambiente · ' + (Number.isFinite(light)
         ? Math.round(light) + ' ' + state.unit + (state.unit === '%' ? ' · LDR' : ' · Camera')
         : 'N/D'));
-    setText('signal-info', ready ? ['Posteriori · ' + state.rear_mode, state.sound,
+    setText('signal-info', ready ? [lights ? 'Posteriori · ' + state.rear_mode : '',
+        state.buzzer_type === 'passive' ? 'Passivo · PWM' : 'Attivo', state.sound,
+        state.tone_hz ? state.tone_hz + ' Hz' : '',
         state.low && state.rear_mode !== 'Batteria bassa' ? 'Batteria bassa' : ''].filter(Boolean).join('  /  ') : '');
     document.querySelectorAll('[data-signal]').forEach(button => {
         button.disabled = !ready || signalBusy;
         const key = button.dataset.signal;
         if (key === 'beep') return;
+        button.hidden = !lights;
+        if (!lights) { button.disabled = true; return; }
         if (key === 'auto') {
             const auto = ready && state.manual?.front == null && !state.manual?.rear;
             button.setAttribute('aria-pressed', String(Boolean(auto)));

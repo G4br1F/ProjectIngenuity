@@ -267,7 +267,26 @@ Controllare con `.venv/bin/python -c "import lgpio"`. Sul Pi 4 con il cablaggio 
 
 Con DRIVE_PORT configurato, i dati Arduino nel formato `M1 T:12 RPM:10.15 PWM:20 | M2 T:-12 RPM:-11.00 PWM:24` alimentano la telemetria di M1…M4. Dopo un secondo le misure scadono. Il controllo software revoca la guida dopo 400 ms senza rinnovi. Mantenere il watchdog indipendente del firmware per perdita della connessione USB.
 
-### Luci e buzzer attivo a 5 V
+### Buzzer passivo su GPIO21 e luci opzionali
+
+Con SIGNALS_ENABLED=1 il profilo predefinito è BUZZER_TYPE=passive e
+LIGHTS_ENABLED=0. I GPIO16 e 20 restano liberi. Per il vecchio montaggio
+impostare esplicitamente BUZZER_TYPE=active e LIGHTS_ENABLED=1.
+
+Buzzer passivo con S8050, base dal pin fisico 40 tramite 1 kΩ, 10 kΩ
+tra base ed emettitore, emettitore al pin 34. Collettore al negativo
+del buzzer. Per il circuito di prova collegare +5 V tramite 330 Ω al
+positivo del buzzer, con diodo in parallelo e fascia sul positivo dopo
+la resistenza. Verificare le specifiche del trasduttore e il cablaggio
+prima di alimentare. La resistenza misurata non indica la tensione nominale.
+
+Con servizio fermo eseguire `.venv/bin/python -m ingenuity.hardware.signals`.
+Il test usa solo GPIO21 e genera tre toni (1600, 2000 e 2500 Hz) con
+duty cycle 50% per 200 ms ciascuno, poi rilascia il pin. Il software
+non misura il volume. Sul robot il comando Beep usa 2000 Hz, la retromarcia
+1200 Hz e gli ostacoli 1500/1800/2500 Hz secondo la distanza.
+
+#### Configurazione precedente con LED e buzzer attivo
 
 Con Raspberry Pi 4 disalimentato, usare tre stadi separati con NPN S8050.
 GPIO16 (pin 36) comanda i due LED bianchi, GPIO20 (38) i due rossi e
@@ -280,7 +299,10 @@ propria resistenza da 330 Ω fra 5 V e anodo. Sul buzzer mettere un diodo
 in parallelo, fascia verso il positivo. Non collegare mai 5 V ai GPIO.
 
 Verificare che i pin siano liberi e che lgpio sia importabile nel venv.
-Abilitare con SIGNALS_ENABLED=1 nel file .env e riavviare il servizio.
+Impostare le variabili indicate sopra nel file .env e riavviare il servizio.
+
+#### Comportamento automatico (luci solo se abilitate)
+
 Il controllo automatico parte insieme al servizio, anche senza dashboard aperta.
 - Due beep all'avvio del servizio. Beep manuale di 200 ms prioritario,
   poi retromarcia (1 Hz), poi ostacolo anteriore anche da fermo (periodo

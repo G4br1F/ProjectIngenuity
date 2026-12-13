@@ -1,4 +1,4 @@
-"""Automatic lights and active buzzer. All calls run on the ASGI event loop."""
+"""Automatic lights and passive or active buzzer. All calls run on the ASGI event loop."""
 import time
 import logging
 import os
@@ -11,6 +11,9 @@ class Signals:
 
     def __init__(self):
         self.enabled = os.getenv('SIGNALS_ENABLED', '0') == '1'
+        self.passive = os.getenv('BUZZER_TYPE', 'passive') != 'active'
+        self.lights = os.getenv('LIGHTS_ENABLED', '0') == '1'
+        self.frequency = 0
         self.chip = None
         self.manual = {'front': None, 'rear': False}
         self.drive = {}
@@ -37,7 +40,9 @@ class Signals:
             import lgpio
             self.io = lgpio
             self.chip = lgpio.gpiochip_open(0)
-            for pin in self.pins.values():
+            for name, pin in self.pins.items():
+                if name != 'beep' and not self.lights:
+                    continue
                 lgpio.gpio_claim_output(self.chip, pin, 0)
                 self.claimed.append(pin)
         except Exception:
@@ -49,7 +54,8 @@ class Signals:
 
     def snapshot(self):
         return {'enabled': self.enabled, 'ready': self.chip is not None, **self.state,
-                'manual': self.manual.copy(), 'light': self.light, 'unit': self.unit,
+                'lights_enabled': self.lights, 'buzzer_type': 'passive' if self.passive else 'active',
+                'tone_hz': self.frequency, 'manual': self.manual.copy(), 'light': self.light, 'unit': self.unit,
                 'rear_mode': self.rear_mode, 'low': self.low, 'sound': self.sound}
 
     def _ambient(self, now, sample):
@@ -97,6 +103,18 @@ class Signals:
             return elapsed % period < 0.12
         return mode == 'Manuale'
 
+    def _tone(self, hz, duration):
+        pin = self.pins['beep']
+        if self.frequency:
+            self.io.tx_pwm(self.chip, pin, 0, 0)
+            self.io.gpio_write(self.chip, pin, 0)
+            self.frequency = 0
+        if hz:
+            # Finite bursts also stop if the event loop stalls.
+            self.frequency = hz
+            self.io.tx_pwm(self.chip, pin, hz, 50, 0, round(hz * duration))
+        self.state['beep'] = bool(hz)
+
     def _render(self, now):
         action = self.drive.get('action', 'stop')
         moving = action != 'stop'
@@ -116,7 +134,29 @@ class Signals:
         elif self.low and not moving:
             self.rear_mode = 'Batteria bassa'
             rear = now % 2 < 1
-        outputs = {'front': front, 'rear': rear, 'beep': self._audio(now, action)}
+        outputs = {}
+        if self.lights:
+            outputs.update(front=front, rear=rear)
+        else:
+            self.rear_mode = 'Disattivate'
+        previous_sound = self.sound
+        audible = self._audio(now, action)
+        if self.passive:
+            hz, duration = 0, 0
+            if audible:
+                if self.sound == 'Avvio':
+                    hz, duration = (1600 if now - self.started < 0.2 else 2000), 0.15
+                elif self.sound == 'Retromarcia':
+                    hz, duration = 1200, 0.25
+                elif self.sound == 'Ostacolo':
+                    cm = self.drive['range_cm']
+                    hz, duration = (2500 if cm <= 45 else 1800 if cm <= 70 else 1500), 0.12
+                else:
+                    hz, duration = 2000, 0.2
+            if hz != self.frequency or (audible and self.sound != previous_sound):
+                self._tone(hz, duration)
+        else:
+            outputs['beep'] = audible
         for name, on in outputs.items():
             if self.state[name] != on:
                 self.io.gpio_write(self.chip, self.pins[name], int(on))
@@ -137,7 +177,7 @@ class Signals:
             self.close()
 
     def apply(self, action):
-        if self.chip is None:
+        if self.chip is None or (not self.lights and action != 'beep'):
             return False
         now = time.monotonic()
         if action == 'beep':
@@ -160,6 +200,13 @@ class Signals:
         self.manual = {'front': None, 'rear': False}
         self.horn_until = self.brake_until = 0
         self.started = None
+        if self.frequency:
+            try:
+                self._tone(0, 0)
+            except Exception:
+                log.exception('Errore arresto PWM')
+                self.frequency = 0
+        self.sound = ''
         for pin in self.claimed:
             try:
                 self.io.gpio_write(self.chip, pin, 0)
@@ -176,3 +223,26 @@ class Signals:
                 log.exception('Errore rilascio GPIO')
             self.chip = None
             self.claimed.clear()
+
+
+def test_tones():
+    """Standalone bench check, without starting camera, drive, lights or sonar."""
+    signals = Signals()
+    signals.enabled = signals.passive = True
+    signals.lights = False
+    signals.start()
+    if signals.chip is None:
+        raise SystemExit('GPIO21 non disponibile. Ferma il servizio e verifica lgpio e permessi.')
+    try:
+        for hz in (1600, 2000, 2500):
+            print(f'GPIO21: {hz} Hz, 200 ms', flush=True)
+            signals._tone(hz, 0.2)
+            time.sleep(0.2)
+            signals._tone(0, 0)
+            time.sleep(0.35)
+    finally:
+        signals.close()
+
+
+if __name__ == '__main__':
+    test_tones()

@@ -14,6 +14,8 @@ def gpio(monkeypatch):
     io.gpiochip_open.return_value = 7
     monkeypatch.setitem(sys.modules, 'lgpio', io)
     monkeypatch.setenv('SIGNALS_ENABLED', '1')
+    monkeypatch.setenv('LIGHTS_ENABLED', '1')
+    monkeypatch.setenv('BUZZER_TYPE', 'active')
     return io
 
 
@@ -131,3 +133,48 @@ def test_camera_meter():
     request.get_metadata.return_value = {'Lux': 14.5}
     camera._meter(request)
     assert camera.light_sample[1] == 14.5
+
+
+@pytest.fixture
+def passive(gpio, monkeypatch):
+    monkeypatch.delenv('LIGHTS_ENABLED')
+    monkeypatch.delenv('BUZZER_TYPE')
+    obj = Signals()
+    obj.start()
+    yield obj
+    obj.close()
+
+
+def test_passive_only(passive, gpio):
+    gpio.gpio_claim_output.assert_called_once_with(7, 21, 0)
+    assert not passive.apply('front_on')
+    assert passive.apply('beep')
+    assert passive.snapshot()['tone_hz'] == 2000
+    gpio.tx_pwm.assert_called_once_with(7, 21, 2000, 50, 0, 400)
+    passive.tick(passive.horn_until + .01, {})
+    gpio.tx_pwm.assert_called_with(7, 21, 0, 0)
+    gpio.gpio_write.assert_called_once_with(7, 21, 0)
+
+
+def test_tone_sequence(passive, gpio):
+    passive.boot(10)
+    for offset, hz in [(0, 1600), (.2, 0), (.3, 2000), (.5, 0)]:
+        passive.tick(10 + offset, {})
+        assert passive.frequency == hz
+    passive.tick(11, {'action': 'reverse'})
+    assert passive.frequency == 1200
+    passive.tick(12, {'range_cm': 85})
+    assert passive.frequency == 1500
+    passive.tick(12.05, {'range_cm': 35})
+    assert passive.frequency == 2500
+    passive.off()
+    gpio.tx_pwm.assert_called_with(7, 21, 0, 0)
+    assert not passive.state['beep']
+
+
+def test_pwm_failure_releases_pin(passive, gpio):
+    gpio.tx_pwm.side_effect = OSError()
+    assert not passive.apply('beep')
+    gpio.gpio_write.assert_called_with(7, 21, 0)
+    gpio.gpiochip_close.assert_called_once_with(7)
+    assert not passive.snapshot()['ready']
