@@ -281,7 +281,37 @@ in parallelo, fascia verso il positivo. Non collegare mai 5 V ai GPIO.
 
 Verificare che i pin siano liberi e che lgpio sia importabile nel venv.
 Abilitare con SIGNALS_ENABLED=1 nel file .env e riavviare il servizio.
-Le luci partono spente e restano nella posizione scelta anche se si chiude
-la pagina. Il pulsante Beep genera un impulso di circa 200 ms dal server.
-Lo spegnimento da dashboard e la chiusura del servizio azzerano le uscite.
-Per disabilitare impostare SIGNALS_ENABLED=0 e riavviare.
+Il controllo automatico parte insieme al servizio, anche senza dashboard aperta.
+- Due beep all'avvio del servizio. Beep manuale di 200 ms prioritario,
+  poi retromarcia (1 Hz), poi ostacolo anteriore anche da fermo (periodo
+  900 ms fino a 100 cm, 500 ms entro 70 cm, 250 ms entro 45 cm).
+- Posteriori fissi in marcia o con fari accesi. Il passaggio da un comando
+  di movimento a stop genera tre lampeggi in 1,2 s. Ripartendo tornano fissi.
+  Si usa il comando, non una misura della decelerazione. Anche in simulazione
+  le uscite abilitate reagiscono ai comandi.
+- Con charge_pct <= 20% avviso in dashboard e lampeggio lento da fermo
+  dopo la frenata. Si azzera al 25% o alla scadenza del dato. Nessuna
+  stima dalla tensione. Serve la telemetria SENS di Arduino.
+- Fari automatici sotto LIGHT_ON_LUX=40, spegnimento da 60 lx (1,5 volte
+  la soglia). Valore stimato dalla scena IMX708, sensibile a pan e riflessi.
+  Due secondi stabili per cambiare. Senza dati conserva la decisione precedente,
+  inizialmente spenta. I comandi manuali restano fino al ripristino Auto o
+  al riavvio. I posteriori manuali aggiungono luce di posizione da fermo.
+- Per usare la fotoresistenza su Arduino Uno a 5 V, se A0 è libero, collegare
+  +5 V Arduino — LDR — A0 — 10 kΩ — GND Arduino. Nessun filo ai GPIO del Pi.
+  Aggiungere al loop esistente (senza sostituire il firmware motori) oppure
+  includere light_pct nel pacchetto SENS già emesso. Occorre DRIVE_PORT.
+
+```cpp
+static unsigned long ultimoLdr = 0;
+if (millis() - ultimoLdr >= 500UL) {
+    ultimoLdr = millis();
+    Serial.print(F("SENS {\"light_pct\":"));
+    Serial.print(analogRead(A0) * 100L / 1023);
+    Serial.println('}');
+}
+```
+
+La lettura relativa LDR prevale sulla camera per 5 s dall'ultimo dato valido.
+Fari accesi sotto il 30%, spenti dal 45%. Montarla lontano dai fari.
+Per disattivare luci e suoni impostare SIGNALS_ENABLED=0 e riavviare.

@@ -41,7 +41,7 @@ class Jog(BaseModel):
 
 
 class SignalCommand(BaseModel):
-    action: Literal['front_on', 'front_off', 'rear_on', 'rear_off', 'beep']
+    action: Literal['front_on', 'front_off', 'rear_on', 'rear_off', 'auto', 'beep']
 
 
 class PowerOff(BaseModel):
@@ -122,6 +122,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         async def sample_loop():
             while True:
                 sample_drive()
+                if not rt.shutting_down and rt.signals.chip is not None:
+                    rt.signals.tick(time.monotonic(), rt.drive_status, getattr(rt.camera, 'light_sample', None))
                 await asyncio.sleep(0.05)
 
         sample_drive()
@@ -144,6 +146,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
                 if rt.gimbal is not None:
                     await asyncio.to_thread(rt.gimbal.close)
                     rt.gimbal = None
+            rt.signals.boot(time.monotonic())
             yield
         finally:
             rt.signals.close()

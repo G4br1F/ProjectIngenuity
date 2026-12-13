@@ -48,12 +48,15 @@ class Camera:
             picam_factory = Picamera2
         self.picam2 = picam_factory()
         self.model = None
+        self.light_sample = None
         try:
             duration = round(1_000_000/self.VIDEO_FPS)
             config = self.picam2.create_preview_configuration(
                 main={'size': (self.VIDEO_WIDTH, self.VIDEO_HEIGHT), 'format': 'RGB888'},
                 controls={'FrameDurationLimits': (duration, duration)}, buffer_count=4)
             self.picam2.configure(config)
+            if os.getenv('SIGNALS_ENABLED') == '1' and hasattr(self.picam2, 'post_callback'):
+                self.picam2.post_callback = self._meter
             self.picam2.start()
             self._started = True
             try:
@@ -105,6 +108,19 @@ class Camera:
                            'captured_at': None, 'objects': []}
             self._anchor_frame = self._detail_request = self._detail_result = None
             self._condition.notify_all()
+
+    def _meter(self, request):
+        # Reuse completed requests without another camera capture or pixel conversion.
+        now = time.monotonic()
+        if self.light_sample and now - self.light_sample[0] < 0.25:
+            return
+        try:
+            lux = request.get_metadata().get('Lux')
+            if type(lux) not in (int, float) or not 0 <= lux < math.inf:
+                lux = None
+        except Exception:
+            lux = None
+        self.light_sample = (now, lux)
 
     def _capture_loop(self):
         previous = None

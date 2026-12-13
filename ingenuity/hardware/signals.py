@@ -1,5 +1,5 @@
-"""Manual lighting and active buzzer. All calls run on the ASGI event loop."""
-import asyncio
+"""Automatic lights and active buzzer. All calls run on the ASGI event loop."""
+import time
 import logging
 import os
 
@@ -12,7 +12,21 @@ class Signals:
     def __init__(self):
         self.enabled = os.getenv('SIGNALS_ENABLED', '0') == '1'
         self.chip = None
-        self.timer = None
+        self.manual = {'front': None, 'rear': False}
+        self.drive = {}
+        self.light = None
+        self.unit = None
+        self.dark = self.low = self.moving = False
+        self.pending = self.started = None
+        self.brake_until = self.horn_until = 0
+        self.sound = self.rear_mode = ''
+        self.sound_start = 0
+        try:
+            self.threshold = int(os.getenv('LIGHT_ON_LUX', '40'))
+            if not 1 <= self.threshold <= 10000:
+                raise ValueError
+        except ValueError:
+            self.threshold = 40
         self.claimed = []
         self.state = dict.fromkeys(self.pins, False)
 
@@ -30,42 +44,122 @@ class Signals:
             log.exception('GPIO luci e buzzer non disponibili')
             self.close()
 
-    def snapshot(self):
-        return {'enabled': self.enabled, 'ready': self.chip is not None, **self.state}
+    def boot(self, now):
+        self.started = now
 
-    def _write(self, name, on):
-        self.io.gpio_write(self.chip, self.pins[name], int(on))
-        self.state[name] = on
+    def snapshot(self):
+        return {'enabled': self.enabled, 'ready': self.chip is not None, **self.state,
+                'manual': self.manual.copy(), 'light': self.light, 'unit': self.unit,
+                'rear_mode': self.rear_mode, 'low': self.low, 'sound': self.sound}
+
+    def _ambient(self, now, sample):
+        level = self.drive.get('light_pct')
+        unit = '%'
+        if level is None:
+            unit = 'lx'
+            if sample and 0 <= now - sample[0] <= 1.5:
+                level = sample[1]
+        if self.unit != unit:
+            self.pending = None
+        self.light, self.unit = level, unit
+        # Hold the last decision on missing readings. Require stable light for 2 s.
+        threshold = 30 if unit == '%' else self.threshold
+        if level is None or (level < threshold * (1.5 if self.dark else 1)) == self.dark:
+            self.pending = None
+        elif self.pending is None:
+            self.pending = now
+        elif now - self.pending >= 2:
+            self.dark = not self.dark
+            self.pending = None
+
+    def _audio(self, now, action):
+        cm = self.drive.get('range_cm')
+        if now < self.horn_until:
+            mode = 'Manuale'
+        elif action == 'reverse':
+            mode = 'Retromarcia'
+        elif cm is not None and cm <= 100:
+            mode = 'Ostacolo'
+        elif self.started is not None and now - self.started < 0.45:
+            mode = 'Avvio'
+        else:
+            mode = ''
+        if mode != self.sound:
+            self.sound, self.sound_start = mode, now
+        elapsed = now - self.sound_start
+        if mode == 'Avvio':
+            age = now - self.started
+            return age < 0.15 or 0.25 <= age < 0.4
+        if mode == 'Retromarcia':
+            return elapsed % 1 < 0.25
+        if mode == 'Ostacolo':
+            period = 0.25 if cm <= 45 else 0.5 if cm <= 70 else 0.9
+            return elapsed % period < 0.12
+        return mode == 'Manuale'
+
+    def _render(self, now):
+        action = self.drive.get('action', 'stop')
+        moving = action != 'stop'
+        if self.moving and not moving:
+            self.brake_until = now + 1.2
+        if moving:
+            self.brake_until = 0
+        self.moving = moving
+        front = self.manual['front']
+        if front is None:
+            front = self.dark
+        rear = moving or front or self.manual['rear']
+        self.rear_mode = 'Fisse' if rear else 'Spente'
+        if now < self.brake_until:
+            self.rear_mode = 'Frenata'
+            rear = int((now - (self.brake_until - 1.2) + 1e-6) / 0.2) % 2 == 1
+        elif self.low and not moving:
+            self.rear_mode = 'Batteria bassa'
+            rear = now % 2 < 1
+        outputs = {'front': front, 'rear': rear, 'beep': self._audio(now, action)}
+        for name, on in outputs.items():
+            if self.state[name] != on:
+                self.io.gpio_write(self.chip, self.pins[name], int(on))
+                self.state[name] = on
+
+    def tick(self, now, drive, sample=None):
+        if self.chip is None:
+            return
+        try:
+            self.drive = drive
+            charge = drive.get('charge_pct')
+            self.low = charge is not None and charge <= (24 if self.low else 20)
+            self._ambient(now, sample)
+            self._render(now)
+        except Exception:
+            # Never interrupt the drive watchdog for an accessory failure.
+            log.exception('Errore luci o buzzer')
+            self.close()
 
     def apply(self, action):
         if self.chip is None:
             return False
+        now = time.monotonic()
+        if action == 'beep':
+            if now >= self.horn_until:
+                self.horn_until = now + 0.2
+        elif action == 'auto':
+            self.manual = {'front': None, 'rear': False}
+        else:
+            name, value = action.split('_')
+            self.manual[name] = value == 'on'
         try:
-            if action == 'beep':
-                if self.timer is None:
-                    self._write('beep', True)
-                    self.timer = asyncio.get_running_loop().call_later(0.2, self._silence)
-            else:
-                name, value = action.split('_')
-                self._write(name, value == 'on')
+            self._render(now)
             return True
         except Exception:
             log.exception('Errore comando luci o buzzer')
             self.close()
             return False
 
-    def _silence(self):
-        self.timer = None
-        try:
-            self._write('beep', False)
-        except Exception:
-            log.exception('Errore arresto buzzer')
-            self.close()
-
     def off(self):
-        if self.timer is not None:
-            self.timer.cancel()
-            self.timer = None
+        self.manual = {'front': None, 'rear': False}
+        self.horn_until = self.brake_until = 0
+        self.started = None
         for pin in self.claimed:
             try:
                 self.io.gpio_write(self.chip, pin, 0)

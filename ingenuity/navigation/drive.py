@@ -106,7 +106,7 @@ class Drive:
             self.failure(exc)
 
     def read_sensors(self, packet, now):
-        bounds = {'battery_v': (0, 30), 'charge_pct': (0, 100),
+        bounds = {'light_pct': (0, 100), 'battery_v': (0, 30), 'charge_pct': (0, 100),
                   'range_cm': (0.1, 500), 'pan_deg': (-180, 180)}
         for key, (low, high) in bounds.items():
             value = packet.get(key)

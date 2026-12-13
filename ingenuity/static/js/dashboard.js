@@ -43,11 +43,30 @@ function renderSignals(state, stopping = false) {
     const ready = state?.ready && !stopping && !powerPending;
     setText('signal-state', !state || stopping || powerPending ? '—' :
         ready ? 'Pronti' : state.enabled ? 'Errore GPIO' : 'Disattivati');
+    const light = state?.light;
+    setText('ambient', 'Luce ambiente · ' + (Number.isFinite(light)
+        ? Math.round(light) + ' ' + state.unit + (state.unit === '%' ? ' · LDR' : ' · Camera')
+        : 'N/D'));
+    setText('signal-info', ready ? ['Posteriori · ' + state.rear_mode, state.sound,
+        state.low && state.rear_mode !== 'Batteria bassa' ? 'Batteria bassa' : ''].filter(Boolean).join('  /  ') : '');
     document.querySelectorAll('[data-signal]').forEach(button => {
         button.disabled = !ready || signalBusy;
         const key = button.dataset.signal;
         if (key === 'beep') return;
-        const on = Boolean(state?.[key]);
+        if (key === 'auto') {
+            const auto = ready && state.manual?.front == null && !state.manual?.rear;
+            button.setAttribute('aria-pressed', String(Boolean(auto)));
+            button.textContent = auto ? 'Auto · attivo' : 'Ripristina Auto';
+            return;
+        }
+        const on = key === 'rear' ? Boolean(state?.manual?.rear) : Boolean(state?.front);
+        if (key === 'rear' && ready && state.rear_mode !== 'Spente' && !on) {
+            button.textContent = 'Posteriori · Auto';
+            button.disabled = true;
+            button.setAttribute('aria-pressed', 'false');
+            button.classList.remove('status-ok');
+            return;
+        }
         button.setAttribute('aria-pressed', String(on));
         button.textContent = (key === 'front' ? 'Anteriori' : 'Posteriori') +
             (ready ? (on ? ' · ON' : ' · OFF') : '');
@@ -58,7 +77,7 @@ document.querySelectorAll('[data-signal]').forEach(button => {
     button.onclick = async () => {
         if (signalBusy || button.disabled || powerPending || Date.now() - lastMessage > 3000) return;
         const key = button.dataset.signal;
-        const action = key === 'beep' ? key : key + (button.getAttribute('aria-pressed') === 'true' ? '_off' : '_on');
+        const action = ['auto', 'beep'].includes(key) ? key : key + (button.getAttribute('aria-pressed') === 'true' ? '_off' : '_on');
         signalBusy = true;
         setText('signal-error', '');
         try {
