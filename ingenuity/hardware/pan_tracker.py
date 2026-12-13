@@ -29,7 +29,7 @@ class PanTracker:
     TILT_PULSE_SECONDS = 0.100
     FACE_DEADBAND = 0.12
     FACE_SETTLE_SECONDS = 0.120
-    FACE_OBSERVATION_MAX_AGE = 0.45
+    OBSERVATION_MAX_AGE = 0.45
     FACE_MAX_PAN_SECONDS = 0.026
     FACE_TILT_DEADBAND = 0.10
     FACE_TILT_SETTLE_SECONDS = 0.180
@@ -353,6 +353,12 @@ class PanTracker:
             if self._stop_event.is_set() or self._needs_stop:
                 self._halt()
                 return
+            # Stop expired outputs before taking a potentially slow camera lock.
+            if self._pulse_active:
+                for axis, deadline in enumerate((self._pulse_until, self._tilt_until)):
+                    if self._speed[axis] and now >= deadline:
+                        (self.gimbal.pan if axis == 0 else self.gimbal.tilt)(0.0)
+                        self._speed[axis] = 0.0
             if self._manual_until is not None:
                 if now >= self._manual_until:
                     self._halt()
@@ -491,6 +497,8 @@ class PanTracker:
             pan_max = self.FACE_MAX_PAN_SECONDS if face else self.MAX_PULSE_SECONDS
             duration = self.MIN_PULSE_SECONDS + scale*(pan_max-self.MIN_PULSE_SECONDS)
             # After a successful correction, use a single servo frame for fine adjustment.
+            if pan and abs(error) < 0.32 and error * pan_rate < -0.02:
+                duration = self.MIN_PULSE_SECONDS
             if (pan and self._last_pan_sign == (1 if pan > 0 else -1)
                     and abs(error) < 0.25 and abs(error) < 0.7 * abs(self._pulse_error)):
                 duration = self.MIN_PULSE_SECONDS
@@ -503,8 +511,7 @@ class PanTracker:
             if pan > 0:
                 duration = max(0.020, duration * 0.75)
             deadline = min(batch['captured_at'] + self.tracker.stale_after, face_deadline)
-            if face:
-                deadline = min(deadline, stamp + self.FACE_OBSERVATION_MAX_AGE)
+            deadline = min(deadline, stamp + self.OBSERVATION_MAX_AGE)
             required = max(duration if pan else 0.0, tilt_duration if tilt else 0.0)
             if deadline-now < required:
                 self._halt()

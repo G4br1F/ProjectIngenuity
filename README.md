@@ -258,3 +258,11 @@ sudo systemctl restart ingenuity-dashboard.service
 ```
 
 Serve il pacchetto Debian `polkitd`. La regola autorizza solo il processo del servizio dashboard, anche quando una sessione SSH è aperta. Per controllare senza spegnere, aprire `/api/system/power-check` nel browser già autenticato: `autorizzazione_logind: true` indica che logind accetta la richiesta. Le installazioni con il precedente permesso sudo per `/usr/sbin/shutdown now` possono continuare a usarlo come fallback. In caso di errore consultare `journalctl -u ingenuity-dashboard.service -n 40 --no-pager`.
+
+### HC-SR04 frontale e riscontro Arduino
+
+Montare il sensore sul telaio. A Raspberry disalimentato collegare VCC al 5 V regolato del pin 4 tramite derivazione e GND al pin 9. TRIG va al pin 11 (GPIO17). ECHO passa attraverso 330 Ω prima del nodo collegato al pin 13 (GPIO27). Collegare il nodo a GND con 470 Ω. Verificare che i pin siano liberi. Il modulo standard richiede il partitore su ECHO.
+
+Controllare con `.venv/bin/python -c "import lgpio"`. Sul Pi 4 con il cablaggio pronto aggiungere `SONAR_ENABLED=1` al file .env e riavviare il servizio. Il valore predefinito 0 conserva la sorgente seriale. Con il sonar locale attivo, la distanza via USB viene ignorata. Il comando avanti si interrompe entro la soglia impostata di 45 cm o su perdita di eco. Per una nuova partenza manuale rilasciare e premere di nuovo. La copertura è solo frontale. Per l'avvicinamento assistito occorre anche pan_deg.
+
+Con DRIVE_PORT configurato, i dati Arduino nel formato `M1 T:12 RPM:10.15 PWM:20 | M2 T:-12 RPM:-11.00 PWM:24` alimentano la telemetria di M1…M4. Dopo un secondo le misure scadono. Il controllo software revoca la guida dopo 400 ms senza rinnovi. Mantenere il watchdog indipendente del firmware per perdita della connessione USB.

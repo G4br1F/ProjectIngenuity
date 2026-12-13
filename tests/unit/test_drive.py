@@ -7,6 +7,7 @@ class TestDrive(unittest.TestCase):
     def setUp(self):
         self.drive = Drive()
         self.drive.port = Mock()
+        self.drive.port.write.side_effect = len
         self.drive.mode = 'seriale'
         self.state = {'mode': 'TRACKING', 'version': 4, 'target': {'center': [320, 180]}}
         self.batch = {'version': 4, 'size': [640, 360], 'captured_at': 10}
@@ -69,3 +70,44 @@ class TestDrive(unittest.TestCase):
                 port.read.return_value = chunk
                 self.drive.poll()
         self.assertEqual(self.drive.readings(10), {'battery_v': 7.4, 'range_cm': 54})
+
+    def test_partial_write_revokes_control(self):
+        self.drive.port.write.side_effect = lambda data: 2
+        self.drive.command('forward')
+        self.assertEqual(self.drive.mode, 'errore')
+        self.assertEqual(self.drive.action, 'stop')
+
+    def test_feedback_and_expiry(self):
+        port = self.drive.port
+        port.in_waiting = 100
+        port.read.return_value = b'M1 T:12 RPM:10.15 PWM:20 | M2 T:-12 RPM:-11.00 PWM:24\n'
+        self.drive.poll()
+        now = self.drive.sensors['rpm_1'][1]
+        self.assertEqual(self.drive.readings(now+0.1), {'rpm_1': 10.15, 'rpm_2': -11})
+        self.assertEqual(self.drive.readings(now+2), {})
+
+    def test_stale_command_stops_and_releases(self):
+        self.drive.owner = object()
+        self.drive.command('left')
+        self.drive.watchdog(self.drive.last_command + 0.41)
+        self.drive.port.write.assert_called_with(b's\n')
+        self.assertIsNone(self.drive.owner)
+
+    def test_sonar_and_forward_interlock(self):
+        import time
+        sensor = self.drive.sonar
+        sensor.enabled = True
+        self.drive.command('forward')
+        self.assertEqual(self.drive.action, 'stop')
+        for ns in [6000000, 6000000, 1000000]:
+            sensor._armed = True
+            sensor._edge(0, 27, 1, 100)
+            sensor._edge(0, 27, 0, ns+100)
+            if ns == 6000000:
+                self.drive.command('forward')
+                self.assertEqual(self.drive.action, 'forward')
+        now = time.monotonic()
+        self.assertAlmostEqual(sensor.distance(now), 17.15, delta=0.1)
+        self.drive.watchdog(now)
+        self.assertEqual(self.drive.action, 'stop')
+        self.assertIsNone(sensor.distance(now+0.3))

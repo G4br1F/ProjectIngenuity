@@ -105,7 +105,11 @@ function updateDashboard(data) {
         ? drive[key].toFixed(decimals) + ' ' + unit : 'N/D';
     setText('voltage', measure('battery_v', 'V', 2));
     setText('charge', measure('charge_pct', '%'));
-    setText('distance', measure('range_cm', 'cm'));
+    setText('distance', drive.sonar_enabled && drive.range_cm == null
+        ? 'Eco assente' : measure('range_cm', 'cm', 1));
+    for (let motor = 1; motor <= 4; motor++) {
+        setText('rpm-' + motor, measure('rpm_' + motor, 'RPM', 1));
+    }
     setText('pan-angle', measure('pan_deg', '°'));
     setText('disk', data.disk + '%');
     setText('video-fps', Number(camera.fps ?? 0).toFixed(1) + ' FPS');

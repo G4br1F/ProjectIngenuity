@@ -2,6 +2,8 @@
 import json
 import math
 import os
+import re
+from ingenuity.hardware.sonar import Sonar
 import time
 
 VECTORS = {
@@ -36,6 +38,8 @@ def approach(tracking, batch, sensors, now):
 class Drive:
     """Single event-loop owner of the serial port and operator lease."""
     def __init__(self):
+        self.sonar = Sonar()
+        self.last_command = 0.0
         self.port = None
         self.mapping = (1, 2, 3, 4)
         self.owner = None
@@ -46,6 +50,7 @@ class Drive:
         self.buffer = b''
 
     def open(self):
+        self.sonar.start()
         path = os.getenv('DRIVE_PORT')
         if not path:
             return
@@ -85,6 +90,11 @@ class Drive:
             if len(self.buffer) > 512:
                 self.buffer = b''
             for line in lines:
+                if line.startswith(b'M1 ') and len(line) <= 512:
+                    for motor, rpm in re.findall(rb'M([1-4]) T:[^ ]+ RPM:([-+]?\d+(?:\.\d+)?)', line):
+                        speed = float(rpm)
+                        if math.isfinite(speed):
+                            self.sensors['rpm_' + motor.decode()] = (speed, time.monotonic())
                 if line.startswith(b'SENS ') and len(line) <= 512:
                     try:
                         packet = json.loads(line[5:])
@@ -108,16 +118,46 @@ class Drive:
                 self.sensors.pop(key, None)
 
     def readings(self, now):
-        return {key: value for key, (value, stamp) in self.sensors.items()
-                if 0 <= now - stamp <= (0.45 if key in ('range_cm', 'pan_deg') else 5)}
+        data = {key: value for key, (value, stamp) in self.sensors.items()
+                if 0 <= now - stamp <= (1.0 if key.startswith('rpm_') else 0.45 if key in ('range_cm', 'pan_deg') else 5)}
+        if self.sonar.enabled:
+            data.pop('range_cm', None)
+            cm = self.sonar.distance(now)
+            if cm is not None:
+                data['range_cm'] = cm
+        return data
+
+    def blocked(self, now):
+        if not self.sonar.enabled:
+            return False
+        cm = self.sonar.distance(now)
+        if cm is None or cm <= 45:
+            self.reason = 'Eco assente o scaduto' if cm is None else 'Ostacolo entro 45 cm'
+            return True
+        return False
+
+    def watchdog(self, now):
+        if self.action == 'stop':
+            return
+        if now - self.last_command > 0.40:
+            self.reason = 'Comando scaduto'
+            self.stop()
+        elif self.action == 'forward' and self.blocked(now):
+            self.stop()
 
     def command(self, action):
+        now = time.monotonic()
+        if action == 'forward' and self.blocked(now):
+            self.stop()
+            return
+        self.last_command = now
         vector = VECTORS[action]
         if self.port:
             speeds = [12 * vector[abs(i)-1] * (1 if i > 0 else -1) for i in self.mapping]
             line = 's\n' if action == 'stop' else 'V ' + ' '.join(map(str, speeds)) + '\n'
             try:
-                self.port.write(line.encode('ascii'))
+                if self.port.write(line.encode('ascii')) != len(line):
+                    raise OSError('Scrittura seriale incompleta')
             except OSError as exc:
                 self.failure(exc)
                 return
@@ -129,6 +169,7 @@ class Drive:
 
     def close(self):
         self.stop()
+        self.sonar.close()
         if self.port:
             self.port.close()
 

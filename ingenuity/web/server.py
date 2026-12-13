@@ -109,7 +109,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         rt.drive.open()
         def sample_drive():
             rt.drive.poll()
-            rt.drive_status = {'mode': rt.drive.mode, 'action': rt.drive.action,
+            rt.drive.watchdog(time.monotonic())
+            rt.drive_status = {'sonar_enabled': rt.drive.sonar.enabled, 'mode': rt.drive.mode, 'action': rt.drive.action,
                                'reason': rt.drive.reason, **rt.drive.readings(time.monotonic())}
 
         async def sample_loop():

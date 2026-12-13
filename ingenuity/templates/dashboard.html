@@ -41,6 +41,7 @@
     ('Alimentazione', [('Tensione batteria','voltage'),('Carica','charge')]),
     ('Raspberry Pi', [('Temperatura CPU','temperature-value'),('CPU','cpu-value'),('RAM','ram-value'),('Disco','disk'),('Uptime','uptime-value'),('Indirizzo IP','network-ip')]),
     ('Navigazione', [('Distanza frontale','distance'),('Angolo pan','pan-angle'),('Comando ruote','motors-status')]),
+    ('Encoder ruote', [('M1','rpm-1'),('M2','rpm-2'),('M3','rpm-3'),('M4','rpm-4')]),
     ('Visione', [('Camera','camera-status'),('Video','video-fps'),('Rilevamento','ai-inference-fps'),('IA','ai-status')])
   ] %}
   <h3>{{ title }}</h3><dl>{% for label, id in items %}<div><dt>{{ label }}</dt><dd id="{{ id }}">—</dd></div>{% endfor %}</dl>
