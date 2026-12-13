@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ingenuity.auth.authentication import (credentials_valid, create_access_token,
     get_current_user, validate_configuration, verify_access_token)
+from ingenuity.hardware.signals import Signals
 from ingenuity.navigation.drive import Drive
 from ingenuity.web.drive_socket import drive_socket
 from ingenuity.core.system_monitor import SystemMonitor
@@ -37,6 +38,10 @@ class Selection(BaseModel):
 
 class Jog(BaseModel):
     direction: Literal['up', 'down', 'left', 'right']
+
+
+class SignalCommand(BaseModel):
+    action: Literal['front_on', 'front_off', 'rear_on', 'rear_off', 'beep']
 
 
 class PowerOff(BaseModel):
@@ -90,6 +95,7 @@ def telemetry(runtime):
         **runtime.tracker.snapshot(), 'actuation': 'disabled', 'error': runtime.gimbal_error}
     data['inclination'] = runtime.imu.snapshot()
     data['shutting_down'] = runtime.shutting_down
+    data['signals'] = runtime.signals.snapshot()
     data['drive'] = runtime.drive_status
     return data
 
@@ -120,6 +126,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
 
         sample_drive()
         sampler = asyncio.create_task(sample_loop())
+        rt.signals = Signals()
+        rt.signals.start()
         app.state.runtime = rt
         try:
             try:
@@ -138,6 +146,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
                     rt.gimbal = None
             yield
         finally:
+            rt.signals.close()
             sampler.cancel()
             await asyncio.gather(sampler, return_exceptions=True)
             rt.drive.close()
@@ -188,6 +197,17 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         method = await asyncio.to_thread(power_method)
         return {'autorizzazione_logind': method == 'logind', 'metodo': method}
 
+    @app.post('/api/signals', dependencies=[Depends(get_current_user)])
+    async def set_signals(command: SignalCommand, request: Request):
+        origin = request.headers.get('origin')
+        if origin and urlsplit(origin).netloc != request.headers.get('host'):
+            raise HTTPException(403, 'Origine non consentita')
+        rt = runtime(request)
+        require_running(rt)
+        if not rt.signals.apply(command.action):
+            raise HTTPException(503, 'Luci e buzzer non disponibili')
+        return rt.signals.snapshot()
+
     @app.post('/api/system/shutdown', dependencies=[Depends(get_current_user)], status_code=202)
     async def power_off(command: PowerOff, request: Request):
         origin = request.headers.get('origin')
@@ -200,6 +220,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
             rt.drive.stop()
             if rt.controller:
                 rt.controller.stop_tracking()
+            rt.signals.off()
             await asyncio.to_thread(shutdown)
         except Exception as exc:
             rt.shutting_down = False

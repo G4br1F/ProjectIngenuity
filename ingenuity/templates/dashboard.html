@@ -33,6 +33,13 @@
     <button class="reverse" data-drive="reverse">↓ Indietro</button>
   </div>
   <p id="drive-message" role="status"></p>
+  <div class="bar"><h2>Luci e buzzer</h2><strong id="signal-state">—</strong></div>
+  <div class="pad">
+    <button data-signal="front" aria-pressed="false" disabled>Anteriori</button>
+    <button data-signal="rear" aria-pressed="false" disabled>Posteriori</button>
+    <button data-signal="beep" disabled>Beep</button>
+  </div>
+  <p id="signal-error" role="status"></p>
 </section>
 <div class="side">
 {% include 'inclinometer.html' %}

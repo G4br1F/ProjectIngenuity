@@ -14,6 +14,7 @@ function connection(online) {
     byId('connection-status')?.classList.toggle('connected', online);
     byId('connection-status')?.classList.toggle('disconnected', !online);
     if (!online) {
+        renderSignals(null);
         instrumentStatus(null);
         releaseDrive();
         document.querySelectorAll('[data-drive]').forEach(button => { button.disabled = true; });
@@ -37,6 +38,40 @@ async function trackingRequest(path, body) {
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Richiesta non valida');
     return data;
 }
+let signalBusy = false;
+function renderSignals(state, stopping = false) {
+    const ready = state?.ready && !stopping && !powerPending;
+    setText('signal-state', !state || stopping || powerPending ? '—' :
+        ready ? 'Pronti' : state.enabled ? 'Errore GPIO' : 'Disattivati');
+    document.querySelectorAll('[data-signal]').forEach(button => {
+        button.disabled = !ready || signalBusy;
+        const key = button.dataset.signal;
+        if (key === 'beep') return;
+        const on = Boolean(state?.[key]);
+        button.setAttribute('aria-pressed', String(on));
+        button.textContent = (key === 'front' ? 'Anteriori' : 'Posteriori') +
+            (ready ? (on ? ' · ON' : ' · OFF') : '');
+        button.classList.toggle('status-ok', on);
+    });
+}
+document.querySelectorAll('[data-signal]').forEach(button => {
+    button.onclick = async () => {
+        if (signalBusy || button.disabled || powerPending || Date.now() - lastMessage > 3000) return;
+        const key = button.dataset.signal;
+        const action = key === 'beep' ? key : key + (button.getAttribute('aria-pressed') === 'true' ? '_off' : '_on');
+        signalBusy = true;
+        setText('signal-error', '');
+        try {
+            const state = await trackingRequest('/api/signals', {action});
+            signalBusy = false;
+            if (Date.now() - lastMessage <= 3000) renderSignals(state);
+        } catch (error) {
+            setText('signal-error', error.message);
+        } finally {
+            signalBusy = false;
+        }
+    };
+});
 function updateObjects(camera, tracking) {
     const container = byId('ai-object-list');
     if (!container) return;
@@ -90,6 +125,7 @@ function updateObjects(camera, tracking) {
 function updateDashboard(data) {
     lastMessage = Date.now();
     connection(true);
+    renderSignals(data.signals, data.shutting_down);
     instrumentStatus(data);
     setText('cpu-value', `${Number(data.cpu).toFixed(1)}%`);
     setText('ram-value', `${Number(data.ram).toFixed(1)}%`);

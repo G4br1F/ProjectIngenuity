@@ -266,3 +266,22 @@ Montare il sensore sul telaio. A Raspberry disalimentato collegare VCC al 5 V re
 Controllare con `.venv/bin/python -c "import lgpio"`. Sul Pi 4 con il cablaggio pronto aggiungere `SONAR_ENABLED=1` al file .env e riavviare il servizio. Il valore predefinito 0 conserva la sorgente seriale. Con il sonar locale attivo, la distanza via USB viene ignorata. Il comando avanti si interrompe entro la soglia impostata di 45 cm o su perdita di eco. Per una nuova partenza manuale rilasciare e premere di nuovo. La copertura è solo frontale. Per l'avvicinamento assistito occorre anche pan_deg.
 
 Con DRIVE_PORT configurato, i dati Arduino nel formato `M1 T:12 RPM:10.15 PWM:20 | M2 T:-12 RPM:-11.00 PWM:24` alimentano la telemetria di M1…M4. Dopo un secondo le misure scadono. Il controllo software revoca la guida dopo 400 ms senza rinnovi. Mantenere il watchdog indipendente del firmware per perdita della connessione USB.
+
+### Luci e buzzer attivo a 5 V
+
+Con Raspberry Pi 4 disalimentato, usare tre stadi separati con NPN S8050.
+GPIO16 (pin 36) comanda i due LED bianchi, GPIO20 (38) i due rossi e
+GPIO21 (40) il buzzer attivo da 5 V (max 20 mA per questo circuito).
+Per ciascuno collegare GPIO tramite 1 kΩ alla base, 10 kΩ tra base ed
+emettitore, emettitore a massa comune (34), collettore al negativo del carico.
+Controllare la piedinatura del transistor effettivo. Alimentare dal 5 V
+regolato del Pi in derivazione, mai dal positivo dei servo. Ogni LED ha la
+propria resistenza da 330 Ω fra 5 V e anodo. Sul buzzer mettere un diodo
+in parallelo, fascia verso il positivo. Non collegare mai 5 V ai GPIO.
+
+Verificare che i pin siano liberi e che lgpio sia importabile nel venv.
+Abilitare con SIGNALS_ENABLED=1 nel file .env e riavviare il servizio.
+Le luci partono spente e restano nella posizione scelta anche se si chiude
+la pagina. Il pulsante Beep genera un impulso di circa 200 ms dal server.
+Lo spegnimento da dashboard e la chiusura del servizio azzerano le uscite.
+Per disabilitare impostare SIGNALS_ENABLED=0 e riavviare.
