@@ -1,11 +1,17 @@
 """Estimate chassis tilt from filtered gravity, independently of camera capture."""
+import logging
 import math
+import os
 import threading
 import time
 
 
 class Inclinometer:
     def __init__(self):
+        self._mount = os.getenv('IMU_X_DIRECTION', 'forward').strip().lower()
+        if self._mount not in ('forward', 'right', 'left'):
+            logging.getLogger(__name__).warning('IMU_X_DIRECTION non valida, uso forward')
+            self._mount = 'forward'
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -23,6 +29,12 @@ class Inclinometer:
             self._thread.join(timeout=2)
 
     def update(self, acceleration, now):
+        # Chassis coordinates: X forward, Y left, Z up.
+        x, y, z = acceleration
+        if self._mount == 'right':
+            acceleration = (y, -x, z)
+        elif self._mount == 'left':
+            acceleration = (-y, x, z)
         magnitude = math.hypot(*acceleration)
         if not 7.5 <= magnitude <= 12.0:
             return

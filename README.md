@@ -246,7 +246,7 @@ La dashboard legge il GY-521 a 20 Hz dal bus I²C 6, indirizzo 0x68. Per install
 `.venv/bin/python -m pip install adafruit-extended-bus adafruit-circuitpython-mpu6050`.
 Il sensore può essere assente durante l'avvio. Il servizio riprova dopo un errore I²C. Le letture scadute compaiono come indisponibili.
 
-Fissare il modulo al telaio con X verso il davanti, Y verso sinistra e Z verso l'alto. Sul robot fermo e in piano premere **Azzera in piano** per compensare una lieve inclinazione di montaggio. Lo zero vale fino al riavvio del servizio. I quadranti usano la direzione filtrata della gravità. Durante accelerazioni e frenate la lettura può variare anche a telaio in piano.
+Fissare il modulo con Z verso l'alto. In `.env` impostare `IMU_X_DIRECTION` in base alla freccia +X vista nel senso di marcia. Usare `forward` per il davanti (predefinito), `right` per la destra o `left` per la sinistra. Riavviare il servizio dopo la modifica. Sul robot fermo e in piano premere **Azzera in piano** per compensare una lieve inclinazione di montaggio. Lo zero vale fino al riavvio del servizio. I quadranti usano la direzione filtrata della gravità. Durante accelerazioni e frenate la lettura può variare anche a telaio in piano.
 
 I quattro pulsanti gimbal inviano un impulso per pressione. Se è selezionato un bersaglio, incluso il riaggancio, **Ferma tracking** riabilita i comandi manuali. Il pan automatico attende quando il bersaglio sta già entrando nella zona centrale e accorcia l'impulso successivo dopo una correzione ampia.
 
