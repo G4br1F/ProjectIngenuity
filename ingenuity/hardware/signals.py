@@ -106,13 +106,23 @@ class Signals:
     def _tone(self, hz, duration):
         pin = self.pins['beep']
         if self.frequency:
-            self.io.tx_pwm(self.chip, pin, 0, 0)
-            self.io.gpio_write(self.chip, pin, 0)
+            # A finite burst may already have expired before the next 50 ms tick.
             self.frequency = 0
+            try:
+                if self.io.tx_busy(self.chip, pin, self.io.TX_PWM):
+                    try:
+                        self.io.tx_pwm(self.chip, pin, 0, 0)
+                    except self.io.error as exc:
+                        # The last cycle can finish between tx_busy and tx_pwm.
+                        if (exc.value != self.io.error_text(self.io.BAD_PWM_MICROS)
+                                or self.io.tx_busy(self.chip, pin, self.io.TX_PWM)):
+                            raise
+            finally:
+                self.io.gpio_write(self.chip, pin, 0)
         if hz:
             # Finite bursts also stop if the event loop stalls.
-            self.frequency = hz
             self.io.tx_pwm(self.chip, pin, hz, 50, 0, round(hz * duration))
+            self.frequency = hz
         self.state['beep'] = bool(hz)
 
     def _render(self, now):

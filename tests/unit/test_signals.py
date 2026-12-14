@@ -8,10 +8,21 @@ from ingenuity.hardware.signals import Signals
 from test_web import client, login
 
 
+class GpioError(Exception):
+    def __init__(self, value):
+        super().__init__(value)
+        self.value = value
+
+
 @pytest.fixture
 def gpio(monkeypatch):
     io = Mock()
     io.gpiochip_open.return_value = 7
+    io.TX_PWM = 0
+    io.tx_busy.return_value = 1
+    io.BAD_PWM_MICROS = -86
+    io.error_text.return_value = 'bad PWM micros'
+    io.error = GpioError
     monkeypatch.setitem(sys.modules, 'lgpio', io)
     monkeypatch.setenv('SIGNALS_ENABLED', '1')
     monkeypatch.setenv('LIGHTS_ENABLED', '1')
@@ -178,3 +189,37 @@ def test_pwm_failure_releases_pin(passive, gpio):
     gpio.gpio_write.assert_called_with(7, 21, 0)
     gpio.gpiochip_close.assert_called_once_with(7)
     assert not passive.snapshot()['ready']
+
+
+def test_repeated_beeps_after_finite_pwm_expires(passive, gpio, monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr('ingenuity.hardware.signals.time', clock)
+    gpio.tx_busy.return_value = 0
+    for start in (10, 11, 12):
+        clock.monotonic.return_value = start
+        assert passive.apply('beep')
+        passive.tick(start + .22, {})
+        assert passive.snapshot()['ready']
+        assert not passive.state['beep']
+    assert gpio.tx_pwm.call_args_list == [call(7, 21, 2000, 50, 0, 400)] * 3
+    assert gpio.gpio_write.call_args_list == [call(7, 21, 0)] * 3
+
+
+def test_pwm_expires_between_check_and_stop(passive, gpio):
+    gpio.tx_busy.side_effect = [1, 0, 0]
+    gpio.tx_pwm.side_effect = [0, GpioError('bad PWM micros'), 0]
+    passive._tone(1600, .15)
+    passive.tick(10, {})
+    assert passive.snapshot()['ready']
+    gpio.gpio_write.assert_called_with(7, 21, 0)
+    assert passive.apply('beep')
+
+
+@pytest.mark.parametrize('message,busy', [('bad PWM micros', 1), ('bad handle', 0)])
+def test_real_stop_errors_still_disable_accessory(passive, gpio, message, busy):
+    gpio.tx_busy.side_effect = [1, busy]
+    gpio.tx_pwm.side_effect = [0, GpioError(message)]
+    passive._tone(2000, .2)
+    passive.tick(10, {})
+    assert not passive.snapshot()['ready']
+    gpio.gpiochip_close.assert_called_once_with(7)
