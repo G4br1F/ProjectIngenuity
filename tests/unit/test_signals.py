@@ -53,7 +53,7 @@ def test_lights_and_horn(gpio, client):
     def send(action, **kwargs):
         return client.post(url, json={'action': action}, **kwargs)
 
-    time.sleep(0.5)  # let the two startup pulses finish
+    time.sleep(0.8)  # let the startup melody finish
     gpio.gpio_write.reset_mock()
     assert send('front_on').status_code == 401
     login(client)
@@ -89,14 +89,14 @@ def lights(gpio):
 
 def test_start_reverse_and_range(lights):
     lights.boot(10)
-    for t, expected in [(0, True), (.2, False), (.3, True), (.5, False)]:
+    for t, expected in [(0, True), (.15, False), (.3, True), (.6, False)]:
         lights.tick(10+t, {})
         assert lights.state['beep'] is expected
-    for t, cm, on in [(11, 90, True), (11.26, 90, False), (11.27, 35, True)]:
+    for t, cm, on in [(11, 90, False), (11.26, 40, False), (11.27, 35, True)]:
         lights.tick(t, {'range_cm': cm})
         assert lights.state['beep'] is on
     for t, on in [(12, True), (12.52, False), (13.05, True)]:
-        lights.tick(t, {'action': 'reverse', 'range_cm': 20})
+        lights.tick(t, {'action': 'reverse', 'range_cm': 55})
         assert lights.state['beep'] is on
         assert lights.state['rear']
     lights.tick(14, {})
@@ -169,13 +169,13 @@ def test_passive_only(passive, gpio):
 
 def test_tone_sequence(passive, gpio):
     passive.boot(10)
-    for offset, hz in [(0, 1600), (.2, 0), (.3, 2000), (.5, 0)]:
+    for offset, hz in [(0, 1300), (.15, 0), (.2, 1700), (.4, 2200), (.6, 0)]:
         passive.tick(10 + offset, {})
         assert passive.frequency == hz
     passive.tick(11, {'action': 'reverse'})
     assert passive.frequency == 1200
     passive.tick(12, {'range_cm': 85})
-    assert passive.frequency == 1500
+    assert passive.frequency == 0
     passive.tick(12.05, {'range_cm': 35})
     assert passive.frequency == 2500
     passive.off()
@@ -223,3 +223,44 @@ def test_real_stop_errors_still_disable_accessory(passive, gpio, message, busy):
     passive.tick(10, {})
     assert not passive.snapshot()['ready']
     gpio.gpiochip_close.assert_called_once_with(7)
+
+
+def test_alert_is_strict_and_repeating(passive):
+    for t, cm, hz in [(0, 40.1, 0), (.1, 40, 0), (.2, 39.9, 2500),
+                      (.35, 38, 0), (.4, 38, 2500), (.6, 30, 0),
+                      (1.1, 25, 2500), (1.15, 40, 0), (1.2, 10, 2500),
+                      (1.25, None, 0), (1.3, 0, 0)]:
+        passive.tick(t, {'range_cm': cm})
+        assert passive.frequency == hz
+
+
+def test_battery_chime_rearms_only_after_recovery(passive):
+    for now, charge, hz in [(0, 20, 900), (.15, 19, 0), (.2, 19, 900),
+                            (.5, 18, 0), (1, None, 0), (2, 19, 0),
+                            (3, 25, 0), (4, 20, 900)]:
+        passive.tick(now, {'charge_pct': charge})
+        assert passive.frequency == hz
+
+
+def test_drive_error_once_per_failure(passive):
+    for now, hz in [(0, 2200), (.2, 1000), (.4, 2200), (.65, 0), (2, 0)]:
+        passive.tick(now, {'mode': 'errore'})
+        assert passive.frequency == hz
+    passive.tick(3, {'mode': 'seriale'})
+    passive.tick(4, {'mode': 'errore'})
+    assert passive.frequency == 2200
+
+
+def test_shutdown_chime(passive, gpio):
+    import asyncio
+    asyncio.run(passive.shutdown_chime())
+    assert [c.args[2] for c in gpio.tx_pwm.call_args_list if c.args[2]] == [2200, 1700, 1300]
+    assert not passive.frequency
+    gpio.gpio_write.assert_called_with(7, 21, 0)
+
+
+def test_failed_shutdown_chime_still_releases_output(passive, gpio):
+    import asyncio
+    gpio.tx_pwm.side_effect = OSError()
+    asyncio.run(passive.shutdown_chime())
+    gpio.gpio_write.assert_called_with(7, 21, 0)

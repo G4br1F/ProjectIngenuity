@@ -284,7 +284,7 @@ Con servizio fermo eseguire `.venv/bin/python -m ingenuity.hardware.signals`.
 Il test usa solo GPIO21 e genera tre toni (1600, 2000 e 2500 Hz) con
 duty cycle 50% per 200 ms ciascuno, poi rilascia il pin. Il software
 non misura il volume. Sul robot il comando Beep usa 2000 Hz, la retromarcia
-1200 Hz e gli ostacoli 1500/1800/2500 Hz secondo la distanza.
+1200 Hz e l'allarme di prossimità 2500 Hz.
 
 #### Configurazione precedente con LED e buzzer attivo
 
@@ -304,9 +304,14 @@ Impostare le variabili indicate sopra nel file .env e riavviare il servizio.
 #### Comportamento automatico (luci solo se abilitate)
 
 Il controllo automatico parte insieme al servizio, anche senza dashboard aperta.
-- Due beep all'avvio del servizio. Beep manuale di 200 ms prioritario,
-  poi retromarcia (1 Hz), poi ostacolo anteriore anche da fermo (periodo
-  900 ms fino a 100 cm, 500 ms entro 70 cm, 250 ms entro 45 cm).
+- Tre note crescenti all'avvio, decrescenti al comando OFF dopo lo stop dei motori.
+- Beep manuale prioritario. Solo con distanza valida inferiore a 40 cm,
+  due impulsi di 100 ms ogni 900 ms, anche da fermo. A 40 cm o senza eco
+  cessa l'allarme di distanza. L'arresto della marcia resta a 45 cm.
+  Seguono in ordine di priorità retromarcia (1 Hz) e notifiche.
+- Doppio tono grave al 20% di batteria o meno, riarmato dal 25%.
+  Tre note alto-basso-alto all'ingresso in errore della guida o se OFF fallisce.
+  La camera scollegata non fa suonare il buzzer.
 - Posteriori fissi in marcia o con fari accesi. Il passaggio da un comando
   di movimento a stop genera tre lampeggi in 1,2 s. Ripartendo tornano fissi.
   Si usa il comando, non una misura della decelerazione. Anche in simulazione

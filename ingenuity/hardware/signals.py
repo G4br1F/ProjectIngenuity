@@ -1,4 +1,5 @@
 """Automatic lights and passive or active buzzer. All calls run on the ASGI event loop."""
+import asyncio
 import time
 import logging
 import os
@@ -8,6 +9,10 @@ log = logging.getLogger(__name__)
 
 class Signals:
     pins = {'front': 16, 'rear': 20, 'beep': 21}
+
+    # Each note occupies a 200 ms slot, including a short silence.
+    notes = {'Avvio': (1300, 1700, 2200), 'Spegnimento': (2200, 1700, 1300),
+             'Batteria bassa': (900, 900), 'Errore': (2200, 1000, 2200)}
 
     def __init__(self):
         self.enabled = os.getenv('SIGNALS_ENABLED', '0') == '1'
@@ -20,7 +25,10 @@ class Signals:
         self.light = None
         self.unit = None
         self.dark = self.low = self.moving = False
-        self.pending = self.started = None
+        self.pending = None
+        self.notices = []
+        self.boot_until = 0
+        self.battery_reported = self.drive_error = False
         self.brake_until = self.horn_until = 0
         self.sound = self.rear_mode = ''
         self.sound_start = 0
@@ -50,7 +58,31 @@ class Signals:
             self.close()
 
     def boot(self, now):
-        self.started = now
+        self.boot_until = now + 0.65
+        self.notices.append('Avvio')
+
+    def report_error(self):
+        if 'Errore' not in self.notices:
+            self.notices.insert(0, 'Errore')
+
+    async def shutdown_chime(self):
+        if self.chip is None:
+            return
+        self.off()
+        try:
+            self.sound = 'Spegnimento'
+            for hz in self.notes[self.sound]:
+                if self.passive:
+                    self._tone(hz, 0.12)
+                else:
+                    self.io.gpio_write(self.chip, self.pins['beep'], 1)
+                    await asyncio.sleep(0.12)
+                    self.io.gpio_write(self.chip, self.pins['beep'], 0)
+                await asyncio.sleep(0.2 if self.passive else 0.08)
+        except Exception:
+            log.exception('Suono di spegnimento non disponibile')
+        finally:
+            self.off()
 
     def snapshot(self):
         return {'enabled': self.enabled, 'ready': self.chip is not None, **self.state,
@@ -79,29 +111,38 @@ class Signals:
             self.pending = None
 
     def _audio(self, now, action):
+        if now >= self.boot_until and 'Avvio' in self.notices:
+            self.notices.remove('Avvio')
         cm = self.drive.get('range_cm')
         if now < self.horn_until:
             mode = 'Manuale'
+        elif cm is not None and 0 < cm < 40:
+            mode = 'Ostacolo'
         elif action == 'reverse':
             mode = 'Retromarcia'
-        elif cm is not None and cm <= 100:
-            mode = 'Ostacolo'
-        elif self.started is not None and now - self.started < 0.45:
-            mode = 'Avvio'
+        elif self.notices:
+            mode = self.notices[0]
         else:
             mode = ''
         if mode != self.sound:
             self.sound, self.sound_start = mode, now
-        elapsed = now - self.sound_start
-        if mode == 'Avvio':
-            age = now - self.started
-            return age < 0.15 or 0.25 <= age < 0.4
-        if mode == 'Retromarcia':
-            return elapsed % 1 < 0.25
+        elapsed = now - self.sound_start + 1e-8
+        if mode == 'Manuale':
+            return 2000, 0.2
+        if mode == 'Retromarcia' and elapsed % 1 < 0.25:
+            return 1200, 0.25
         if mode == 'Ostacolo':
-            period = 0.25 if cm <= 45 else 0.5 if cm <= 70 else 0.9
-            return elapsed % period < 0.12
-        return mode == 'Manuale'
+            phase = elapsed % 0.9
+            if phase < 0.10 or 0.20 <= phase < 0.30:
+                return 2500, 0.10
+        if mode in self.notes:
+            slot = int(elapsed / 0.2)
+            if slot >= len(self.notes[mode]):
+                self.notices.pop(0)
+                self.sound = ''
+            elif elapsed - slot * 0.2 < 0.12:
+                return self.notes[mode][slot], 0.12
+        return 0, 0
 
     def _tone(self, hz, duration):
         pin = self.pins['beep']
@@ -150,23 +191,12 @@ class Signals:
         else:
             self.rear_mode = 'Disattivate'
         previous_sound = self.sound
-        audible = self._audio(now, action)
+        hz, duration = self._audio(now, action)
         if self.passive:
-            hz, duration = 0, 0
-            if audible:
-                if self.sound == 'Avvio':
-                    hz, duration = (1600 if now - self.started < 0.2 else 2000), 0.15
-                elif self.sound == 'Retromarcia':
-                    hz, duration = 1200, 0.25
-                elif self.sound == 'Ostacolo':
-                    cm = self.drive['range_cm']
-                    hz, duration = (2500 if cm <= 45 else 1800 if cm <= 70 else 1500), 0.12
-                else:
-                    hz, duration = 2000, 0.2
-            if hz != self.frequency or (audible and self.sound != previous_sound):
+            if hz != self.frequency or (hz and self.sound != previous_sound):
                 self._tone(hz, duration)
         else:
-            outputs['beep'] = audible
+            outputs['beep'] = bool(hz)
         for name, on in outputs.items():
             if self.state[name] != on:
                 self.io.gpio_write(self.chip, self.pins[name], int(on))
@@ -179,6 +209,17 @@ class Signals:
             self.drive = drive
             charge = drive.get('charge_pct')
             self.low = charge is not None and charge <= (24 if self.low else 20)
+            if not self.low and 'Batteria bassa' in self.notices:
+                self.notices.remove('Batteria bassa')
+            if charge is not None and charge >= 25:
+                self.battery_reported = False
+            if self.low and not self.battery_reported:
+                self.notices.append('Batteria bassa')
+                self.battery_reported = True
+            failed = drive.get('mode') == 'errore'
+            if failed and not self.drive_error:
+                self.report_error()
+            self.drive_error = failed
             self._ambient(now, sample)
             self._render(now)
         except Exception:
@@ -209,7 +250,7 @@ class Signals:
     def off(self):
         self.manual = {'front': None, 'rear': False}
         self.horn_until = self.brake_until = 0
-        self.started = None
+        self.notices.clear()
         if self.frequency:
             try:
                 self._tone(0, 0)

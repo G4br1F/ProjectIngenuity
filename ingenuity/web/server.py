@@ -223,10 +223,11 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
             rt.drive.stop()
             if rt.controller:
                 rt.controller.stop_tracking()
-            rt.signals.off()
+            await rt.signals.shutdown_chime()
             await asyncio.to_thread(shutdown)
         except Exception as exc:
             rt.shutting_down = False
+            rt.signals.report_error()
             log.exception('Spegnimento fallito')
             raise HTTPException(503, 'Spegnimento fallito. Controlla il permesso di spegnimento del servizio e i log della dashboard.') from exc
         return {'success': True}
