@@ -153,6 +153,23 @@ class PanTracker:
             self._manual_until = self.clock() + (0.035 if axis == 0 else 0.10)
             self._needs_stop = False
 
+    def hold_manual(self, direction, deadline, *, first):
+        with self._lock:
+            now = self.clock()
+            if now >= deadline:
+                raise ValueError('Comando scaduto')
+            if first:
+                self.jog(direction)
+            elif self._manual_until is None or now >= self._manual_until:
+                # A late heartbeat cannot restart a halted axis.
+                raise ValueError('Pressione interrotta')
+            self._manual_until = deadline
+
+    def release_manual(self):
+        with self._lock:
+            if self._manual_until is not None:
+                self._halt()
+
     def stop_tracking(self):
         with self._lock:
             self.tracker.stop()

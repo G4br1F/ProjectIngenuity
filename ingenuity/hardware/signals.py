@@ -19,6 +19,13 @@ class Signals:
         self.passive = os.getenv('BUZZER_TYPE', 'passive') != 'active'
         self.lights = os.getenv('LIGHTS_ENABLED', '0') == '1'
         self.frequency = 0
+        self.refresh_at = 0
+        try:
+            self.alert_hz = int(os.getenv('OBSTACLE_TONE_HZ', '2500'))
+            if not 1000 <= self.alert_hz <= 4000:
+                raise ValueError
+        except ValueError:
+            self.alert_hz = 2500
         self.chip = None
         self.manual = {'front': None, 'rear': False}
         self.drive = {}
@@ -87,7 +94,7 @@ class Signals:
     def snapshot(self):
         return {'enabled': self.enabled, 'ready': self.chip is not None, **self.state,
                 'lights_enabled': self.lights, 'buzzer_type': 'passive' if self.passive else 'active',
-                'tone_hz': self.frequency, 'manual': self.manual.copy(), 'light': self.light, 'unit': self.unit,
+                'alert_hz': self.alert_hz, 'tone_hz': self.frequency, 'manual': self.manual.copy(), 'light': self.light, 'unit': self.unit,
                 'rear_mode': self.rear_mode, 'low': self.low, 'sound': self.sound}
 
     def _ambient(self, now, sample):
@@ -133,8 +140,8 @@ class Signals:
             return 1200, 0.25
         if mode == 'Ostacolo':
             phase = elapsed % 0.9
-            if phase < 0.10 or 0.20 <= phase < 0.30:
-                return 2500, 0.10
+            if phase < 0.18 or 0.28 <= phase < 0.46:
+                return self.alert_hz, 0.18
         if mode in self.notes:
             slot = int(elapsed / 0.2)
             if slot >= len(self.notes[mode]):
@@ -193,7 +200,11 @@ class Signals:
         previous_sound = self.sound
         hz, duration = self._audio(now, action)
         if self.passive:
-            if hz != self.frequency or (hz and self.sound != previous_sound):
+            # Renew finite PWM bursts only while an operator is still present.
+            renew = self.sound == 'Manuale' and now >= self.refresh_at and now + .05 < self.horn_until
+            if hz != self.frequency or (hz and self.sound != previous_sound) or renew:
+                if self.sound == 'Manuale':
+                    self.refresh_at = now + 0.14
                 self._tone(hz, duration)
         else:
             outputs['beep'] = bool(hz)
@@ -227,11 +238,15 @@ class Signals:
             log.exception('Errore luci o buzzer')
             self.close()
 
-    def apply(self, action):
-        if self.chip is None or (not self.lights and action != 'beep'):
+    def apply(self, action, *, until=0):
+        if self.chip is None or (not self.lights and action not in ('beep', 'hold', 'release')):
             return False
         now = time.monotonic()
-        if action == 'beep':
+        if action == 'hold':
+            self.horn_until = until
+        elif action == 'release':
+            self.horn_until = 0
+        elif action == 'beep':
             if now >= self.horn_until:
                 self.horn_until = now + 0.2
         elif action == 'auto':

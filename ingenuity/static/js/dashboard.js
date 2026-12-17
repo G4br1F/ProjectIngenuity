@@ -1,6 +1,6 @@
 /* Versioned selections: never use an index against a different detection batch. */
 const byId = id => document.getElementById(id);
-const setText = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
+const setText = (id, text) => { const el = byId(id); if (el && el.textContent !== text) el.textContent = text; };
 let displayedVersion = -1;
 let renderedKey = null;
 let lastMessage = 0;
@@ -8,18 +8,80 @@ let reconnectTimer;
 let socket;
 let closing = false;
 
-function message(text) { setText('tracking-message', text); }
+let powerPending = false;
+let videoFailed = false;
+let auto = false;
+let switching = false;
+let selecting = false;
+let latest = null;
+const changes = new Map();
+const held = new Map();
+const video = byId('live-video');
+const modeSwitch = byId('mode-switch');
+
+function logEvent(source, text, warning = false, date = new Date()) {
+    const list = byId('events');
+    const row = document.createElement('li');
+    if (warning) row.className = 'warning';
+    const time = document.createElement('time');
+    time.textContent = date.toLocaleTimeString('it-IT');
+    const label = document.createElement('b');
+    label.textContent = source;
+    const value = document.createElement('span');
+    value.textContent = text;
+    row.append(time, label, value);
+    list.prepend(row);
+    if (list.children.length > 100) list.lastChild.remove();
+}
+function changed(key, source, text, warning = false) {
+    if (changes.get(key) === text) return;
+    changes.set(key, text);
+    if (text) logEvent(source, text, warning);
+}
+byId('clear-log').onclick = () => byId('events').replaceChildren();
+function message(text) {
+    setText('tracking-message', text);
+    changed('message', 'Sistema', text);
+}
+function report(data) {
+    const camera = data.camera_data;
+    const drive = data.drive;
+    const tracking = data.tracking;
+    for (const entry of data.events ?? []) {
+        logEvent('Server', entry.message, true, new Date(entry.time * 1000));
+    }
+    changed('camera', 'Video', camera.online ? 'Videocamera online' : 'Videocamera offline', !camera.online);
+    changed('ai', 'Visione', camera.ai_online ? 'Rilevamento attivo' : 'IA offline', !camera.ai_online);
+    changed('drive', 'Guida', directions[drive.action] + ' · ' + drive.mode, drive.mode === 'errore');
+    changed('reason', 'Guida', drive.reason);
+    changed('tracking', 'Gimbal', tracking.mode + (tracking.target ? ' · ' + tracking.target.class : ''));
+    changed('signal', 'Buzzer', data.signals?.sound);
+    const manual = tracking.mode === 'IDLE' && (tracking.pan_speed || tracking.tilt_speed);
+    changed('manual', 'Gimbal', manual ? (tracking.pan_speed ? 'Pan manuale' : 'Tilt manuale') : '');
+    changed('imu', 'Assetto', data.inclination?.online ? 'GY-521 online' : 'GY-521 offline');
+    changed('low', 'Energia', data.signals?.low ? 'Batteria bassa' : '', true);
+    changed('range', 'Sonar', drive.range_cm > 0 && drive.range_cm < 40 ? 'Ostacolo sotto i 40 cm' : '', true);
+}
+
 function connection(online) {
-    setText('connection-status', online ? 'ONLINE' : 'OFFLINE');
+    if (online || changes.has('connection')) {
+        changed('connection', 'Rete', online ? 'Telemetria connessa' : 'Telemetria assente', !online);
+    }
+    setText('connection-status', online ? 'Online' : 'Offline');
     byId('connection-status')?.classList.toggle('connected', online);
     byId('connection-status')?.classList.toggle('disconnected', !online);
     if (!online) {
+        latest = null;
+        lastMessage = 0;
+        modeSwitch.disabled = true;
+        setText('stream-state', 'Offline');
+        document.querySelectorAll('.telemetry dd, .highlights strong').forEach(el => { el.textContent = '—'; });
         renderSignals(null);
         instrumentStatus(null);
-        releaseDrive();
+        releaseAll();
         document.querySelectorAll('[data-drive]').forEach(button => { button.disabled = true; });
         renderedKey = null;
-        setText('robot-status', 'Offline');
+        setText('drive-message', 'Telemetria non disponibile');
         setText('camera-status', 'stato sconosciuto');
         setText('ai-status', 'stato sconosciuto');
         document.querySelectorAll('.tracking-button').forEach(b => { b.disabled = true; });
@@ -39,11 +101,35 @@ async function trackingRequest(path, body) {
     return data;
 }
 let signalBusy = false;
+const tone = byId('tone');
+let tuning = false;
+tone.onchange = async () => {
+    tuning = true;
+    tone.disabled = true;
+    try {
+        const result = await trackingRequest('/api/signals/obstacle-tone', {hz: Number(tone.value)});
+        setText('signal-error', '');
+        logEvent('Buzzer', 'Avviso ostacoli · ' + result.alert_hz + ' Hz');
+    } catch (error) {
+        setText('signal-error', error.message);
+    } finally {
+        tuning = false;
+    }
+};
 function renderSignals(state, stopping = false) {
     const ready = state?.ready && !stopping && !powerPending;
     setText('signal-state', !state || stopping || powerPending ? '—' :
         ready ? 'Pronti' : state.enabled ? 'Errore GPIO' : 'Disattivati');
-    const lights = state?.lights_enabled !== false;
+    const lights = Boolean(state?.lights_enabled);
+    byId('tone-control').hidden = !ready || state.buzzer_type !== 'passive';
+    tone.disabled = !ready || tuning;
+    if (ready && !tuning && state.alert_hz && document.activeElement !== tone) {
+        const value = String(state.alert_hz);
+        if (!Array.from(tone.options).some(option => option.value === value)) {
+            tone.add(new Option(value + ' Hz', value));
+        }
+        if (tone.value !== value) tone.value = value;
+    }
     setText('signal-title', lights ? 'Luci e buzzer' : 'Buzzer');
     const light = state?.light;
     setText('ambient', 'Luce ambiente · ' + (Number.isFinite(light)
@@ -54,8 +140,8 @@ function renderSignals(state, stopping = false) {
         state.tone_hz ? state.tone_hz + ' Hz' : '',
         state.low && state.rear_mode !== 'Batteria bassa' ? 'Batteria bassa' : ''].filter(Boolean).join('  /  ') : '');
     document.querySelectorAll('[data-signal]').forEach(button => {
-        button.disabled = !ready || signalBusy;
         const key = button.dataset.signal;
+        button.disabled = !ready || (key !== 'beep' && signalBusy);
         if (key === 'beep') return;
         button.hidden = !lights;
         if (!lights) { button.disabled = true; return; }
@@ -80,10 +166,11 @@ function renderSignals(state, stopping = false) {
     });
 }
 document.querySelectorAll('[data-signal]').forEach(button => {
+    if (button.dataset.signal === 'beep') return;
     button.onclick = async () => {
         if (signalBusy || button.disabled || powerPending || Date.now() - lastMessage > 3000) return;
         const key = button.dataset.signal;
-        const action = ['auto', 'beep'].includes(key) ? key : key + (button.getAttribute('aria-pressed') === 'true' ? '_off' : '_on');
+        const action = key === 'auto' ? key : key + (button.getAttribute('aria-pressed') === 'true' ? '_off' : '_on');
         signalBusy = true;
         setText('signal-error', '');
         try {
@@ -99,7 +186,7 @@ document.querySelectorAll('[data-signal]').forEach(button => {
 });
 function updateObjects(camera, tracking) {
     const container = byId('ai-object-list');
-    if (!container) return;
+    if (!container || !auto || switching || selecting) return;
     const key = `${camera.version}:${camera.ai_online}:${tracking.actuation}`;
     if (key === renderedKey || container.matches(':active')) return;
     renderedKey = key;
@@ -133,6 +220,10 @@ function updateObjects(camera, tracking) {
         button.addEventListener('pointerdown', () => { pressedVersion = displayedVersion; });
         button.addEventListener('pointercancel', () => { pressedVersion = undefined; });
         button.addEventListener('click', async event => {
+            if (!auto || switching || selecting || !latest || powerPending || latest.shutting_down) return;
+            releaseAll();
+            selecting = true;
+            modeSwitch.disabled = true;
             const version = event.detail && pressedVersion !== undefined ? pressedVersion : displayedVersion;
             pressedVersion = undefined;
             button.disabled = true;
@@ -141,7 +232,7 @@ function updateObjects(camera, tracking) {
                 setText('tracking-status', result.tracking.mode);
                 message('Bersaglio selezionato');
             } catch (error) { message(error.message); }
-            finally { if (button.isConnected) button.disabled = false; }
+            finally { selecting = false; renderedKey = null; }
         });
         row.append(label, button);
         container.append(row);
@@ -149,7 +240,12 @@ function updateObjects(camera, tracking) {
 }
 function updateDashboard(data) {
     lastMessage = Date.now();
+    latest = data;
     connection(true);
+    report(data);
+    if (!switching && data.tracking.mode !== 'IDLE' && !auto) setMode(true);
+    modeSwitch.disabled = switching || selecting || powerPending || data.shutting_down;
+    if (data.shutting_down) releaseAll();
     renderSignals(data.signals, data.shutting_down);
     instrumentStatus(data);
     setText('cpu-value', `${Number(data.cpu).toFixed(1)}%`);
@@ -158,7 +254,7 @@ function updateDashboard(data) {
     const seconds = Math.max(0, Number(data.uptime) || 0);
     setText('uptime-value', `${Math.floor(seconds / 86400)}g ${Math.floor(seconds / 3600) % 24}h ${Math.floor(seconds / 60) % 60}m`);
     setText('network-ip', data.ip ?? '--');
-    setText('robot-status', 'Online');
+    setText('hostname', data.hostname ?? '—');
     const tracking = data.tracking ?? {};
     const camera = data.camera_data ?? {};
     const drive = data.drive ?? {};
@@ -172,14 +268,24 @@ function updateDashboard(data) {
         setText('rpm-' + motor, measure('rpm_' + motor, 'RPM', 1));
     }
     setText('pan-angle', measure('pan_deg', '°'));
+    for (const axis of ['pan', 'tilt']) {
+        const value = tracking[axis + '_speed'];
+        setText(axis + '-speed', Number.isFinite(value) ? Math.round(value * 100) + ' %' : 'N/D');
+    }
+    byId('distance').classList.toggle('warning', drive.range_cm > 0 && drive.range_cm < 40);
+    byId('charge').classList.toggle('warning', Boolean(data.signals?.low));
+    setText('target-name', tracking.target?.class ?? '—');
+    setText('face-detector', camera.face_enabled ? camera.face_detector : 'Disattivato');
+    setText('stream-state', videoFailed || !camera.online ? 'Offline' : 'Live · ' + Number(camera.fps ?? 0).toFixed(1) + ' FPS');
     setText('disk', data.disk + '%');
     setText('video-fps', Number(camera.fps ?? 0).toFixed(1) + ' FPS');
     setText('drive-mode', drive.mode ?? '—');
     setText('motors-status', directions[drive.action] ?? '—');
     setText('drive-message', drive.reason);
     document.querySelectorAll('[data-drive]').forEach(button => {
-        button.disabled = powerPending || data.shutting_down || drive.mode === 'errore' || !camera.online
-            || (button.dataset.drive === 'approach' && tracking.mode !== 'TRACKING');
+        button.disabled = switching || powerPending || data.shutting_down || drive.mode === 'errore'
+            || videoFailed || !camera.online || (button.dataset.drive === 'approach'
+                ? !auto || tracking.mode !== 'TRACKING' : auto || tracking.mode !== 'IDLE');
     });
     setText('camera-status', camera.online ? 'online' : 'offline');
     byId('camera-status')?.classList.toggle('status-ok', Boolean(camera.online));
@@ -203,34 +309,30 @@ function updateDashboard(data) {
             || (search ? 'Bersaglio perso, riaggancio lungo la traiettoria stimata' : tracking.reason));
     }
     updateObjects(camera, tracking);
+    for (const [device, active] of held) if (active.button.disabled) release(device);
 }
 function connectWebSocket() {
     if (closing) return;
-    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/status`);
+    const current = socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/status`);
     socket.onmessage = event => {
+        if (current !== socket || closing) return;
         try { updateDashboard(JSON.parse(event.data)); }
         catch (error) { message(`Telemetria non valida: ${error.message}`); }
     };
     socket.onclose = event => {
+        if (current !== socket) return;
         connection(false);
         if (event.code === 1008) { location.assign('/login'); return; }
         if (!closing) reconnectTimer = setTimeout(connectWebSocket, 2000);
     };
-    socket.onerror = () => socket.close();
+    socket.onerror = () => current.close();
 }
-byId('tracking-stop')?.addEventListener('click', async () => {
-    try {
-        const result = await trackingRequest('/api/tracking/stop');
-        setText('tracking-status', result.tracking.mode);
-        message('Gimbal fermata');
-    } catch (error) { message(`STOP non confermato: ${error.message}`); }
-});
-const watchdog = setInterval(() => {
-    if (!lastMessage || Date.now() - lastMessage > 3000) connection(false);
-}, 1000);
+setInterval(() => {
+    if (lastMessage && Date.now() - lastMessage > 1500) { connection(false); socket?.close(); }
+}, 250);
 window.addEventListener('pagehide', () => {
     closing = true;
-    clearInterval(watchdog);
+    releaseAll();
     clearTimeout(reconnectTimer);
     socket?.close();
 });
@@ -238,66 +340,139 @@ window.addEventListener('pagehide', () => {
 
 const directions = {stop:'Ferme', forward:'Avanti', reverse:'Indietro', left:'Sinistra',
     right:'Destra', turn_left:'Rotazione a sinistra', turn_right:'Rotazione a destra'};
-let driveSocket = null;
-function releaseDrive() {
-    const ws = driveSocket;
-    driveSocket = null;
-    ws?.close();
+function setMode(automatic) {
+    releaseAll();
+    auto = automatic;
+    modeSwitch.setAttribute('aria-checked', String(auto));
+    byId('manual').hidden = auto;
+    byId('automatic').hidden = !auto;
+    document.querySelector('.control-body').scrollTop = 0;
+    renderedKey = null;
+    message('');
+    logEvent('Guida', auto ? 'Modalità automatica' : 'Modalità manuale');
 }
-function holdDrive(button) {
-    if (videoFailed || driveSocket || button.disabled || Date.now() - lastMessage > 1500) return;
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/drive`);
-    driveSocket = ws;
+
+async function stopAndSwitch(automatic) {
+    releaseAll();
+    if (switching) return;
+    switching = true;
+    modeSwitch.disabled = true;
+    try {
+        await trackingRequest('/api/stop');
+        setMode(automatic);
+        logEvent('Sistema', 'Arresto confermato');
+    } catch (error) {
+        message('STOP non confermato · ' + error.message);
+    } finally {
+        switching = false;
+    }
+}
+modeSwitch.onclick = () => stopAndSwitch(!auto);
+byId('drive-stop').onclick = byId('tracking-stop').onclick = () => stopAndSwitch(false);
+
+function release(device) {
+    const active = held.get(device);
+    if (!active) return;
+    held.delete(device);
+    active.button.classList.remove('held');
+    active.ws.close();
+}
+function releaseAll() {
+    for (const device of held.keys()) release(device);
+}
+function available(button) {
+    return !button.disabled && !switching && !powerPending && !document.hidden &&
+        latest && !latest.shutting_down && Date.now() - lastMessage < 1500 &&
+        (!button.dataset.drive || !videoFailed);
+}
+function hold(device, button, pointerId) {
+    if (held.has(device) || !available(button)) return;
+    const action = button.dataset.drive || button.dataset.jog || 'horn';
+    const path = device === 'drive' ? '/ws/drive' : '/ws/hold/' + action;
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path);
+    const active = {ws, button, pointerId};
+    held.set(device, active);
+    button.classList.add('held');
     ws.onmessage = event => {
-        if (driveSocket !== ws || videoFailed || document.hidden || button.disabled || Date.now()-lastMessage > 1500) {
-            ws.close();
+        if (held.get(device) !== active) return;
+        if (!available(button) || ws.readyState !== WebSocket.OPEN) {
+            release(device);
             return;
         }
-        ws.send(JSON.stringify({tick: JSON.parse(event.data).tick, action: button.dataset.drive}));
+        ws.send(JSON.stringify({tick: JSON.parse(event.data).tick, action}));
     };
     ws.onclose = event => {
-        if (driveSocket === ws) driveSocket = null;
-        if (event.code === 1013) message('Controller occupato o seriale non disponibile');
+        if (held.get(device) !== active) return;
+        release(device);
+        if (event.code === 1013) message('Comando occupato o non disponibile');
+        else if (device !== 'drive') message('Comando interrotto. Premi di nuovo.');
     };
 }
-document.querySelectorAll('[data-drive]').forEach(button => {
+document.querySelectorAll('[data-drive], [data-jog], [data-signal="beep"]').forEach(button => {
+    const device = button.dataset.drive ? 'drive' : button.dataset.jog ? 'gimbal' : 'horn';
+    function owns(pointerId) {
+        const active = held.get(device);
+        return active?.button === button && active.pointerId === pointerId;
+    }
+    button.addEventListener('contextmenu', event => event.preventDefault());
     button.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || !event.isPrimary) return;
+        if (event.button !== 0 || !available(button) || held.has(device)) return;
+        event.preventDefault();
         button.setPointerCapture(event.pointerId);
-        holdDrive(button);
+        hold(device, button, event.pointerId);
     });
-    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'])
-        button.addEventListener(name, releaseDrive);
+    button.addEventListener('pointermove', event => {
+        if (!owns(event.pointerId)) return;
+        const box = button.getBoundingClientRect();
+        if (!event.buttons || event.clientX < box.left || event.clientX > box.right ||
+            event.clientY < box.top || event.clientY > box.bottom) release(device);
+    });
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        button.addEventListener(name, event => { if (owns(event.pointerId)) release(device); });
+    }
     button.addEventListener('keydown', event => {
-        if (!event.repeat && [' ', 'Enter'].includes(event.key)) {
-            event.preventDefault();
-            holdDrive(button);
-        }
+        if (![' ', 'Enter'].includes(event.key)) return;
+        event.preventDefault();
+        if (!event.repeat) hold(device, button, event.key);
     });
-    button.addEventListener('keyup', releaseDrive);
+    button.addEventListener('keyup', event => { if (owns(event.key)) release(device); });
+    button.addEventListener('blur', () => { if (held.get(device)?.button === button) release(device); });
 });
-window.addEventListener('blur', releaseDrive);
-window.addEventListener('pagehide', releaseDrive);
-document.addEventListener('visibilitychange', () => { if (document.hidden) releaseDrive(); });
-byId('drive-stop').onclick = async () => {
-    releaseDrive();
-    try { await trackingRequest('/api/drive/stop'); }
-    catch (error) { message(error.message); }
+window.addEventListener('blur', releaseAll);
+window.addEventListener('orientationchange', releaseAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+        clearTimeout(reconnectTimer);
+        closing = false;
+        connectWebSocket();
+        video.src = '/video_feed?t=' + Date.now();
+    }
+});
+video.onerror = () => {
+    videoFailed = true;
+    release('drive');
+    video.hidden = true;
+    setText('video-message', 'Video non disponibile. Tocca ↶ per ricollegarti.');
+    changed('stream', 'Video', 'Stream interrotto', true);
 };
-const video = byId('live-video');
-let videoFailed = false;
-video.onerror = () => { videoFailed = true; releaseDrive(); setText('video-message', 'Stream interrotto. Premi Ricollega video.'); };
-video.onload = () => { videoFailed = false; setText('video-message', ''); };
-byId('refresh-video').onclick = () => { releaseDrive(); videoFailed = false; video.src = '/video_feed?t=' + Date.now(); };
-let powerPending = false;
-let jogPending = false;
-
+video.onload = () => {
+    if (!videoFailed && changes.get('stream') === 'Stream connesso') return;
+    videoFailed = false;
+    video.hidden = false;
+    setText('video-message', '');
+    changed('stream', 'Video', 'Stream connesso');
+};
+byId('refresh-video').onclick = () => {
+    release('drive');
+    video.src = '/video_feed?t=' + Date.now();
+};
 function instrumentStatus(data) {
     const stopped = !data || powerPending || data.shutting_down;
-    const manual = !stopped && data.tracking?.actuation === 'enabled' && data.tracking.mode === 'IDLE';
-    document.querySelectorAll('[data-jog]').forEach(button => { button.disabled = !manual || jogPending; });
+    const manual = !stopped && !auto && !switching && data.tracking?.actuation === 'enabled' && data.tracking.mode === 'IDLE';
+    document.querySelectorAll('[data-jog]').forEach(button => { button.disabled = !manual; });
     const tracking = data?.tracking;
-    setText('jog-state', manual ? 'Un piccolo movimento per pressione'
+    setText('jog-state', manual ? 'Tieni premuto per muovere'
         : tracking && tracking.mode !== 'IDLE' ? 'Ferma il tracking per comandare la gimbal'
         : 'Controllo manuale indisponibile');
     byId('power-off').disabled = Boolean(stopped);
@@ -315,24 +490,14 @@ function instrumentStatus(data) {
     setText('inclination-state', imu?.online ? 'GY-521 · sul telaio' : 'GY-521 · lettura indisponibile');
 }
 
-document.querySelectorAll('[data-jog]').forEach(button => {
-    button.addEventListener('click', async () => {
-        if (button.disabled || jogPending) return;
-        jogPending = true;
-        try {
-            await trackingRequest('/api/gimbal/jog', {direction: button.dataset.jog});
-        } catch (error) { message(error.message); }
-        finally { jogPending = false; }
-    });
-});
 byId('inclination-zero').onclick = async () => {
-    try { await trackingRequest('/api/inclination/zero'); }
+    try { await trackingRequest('/api/inclination/zero'); logEvent('Assetto', 'Inclinometro azzerato'); }
     catch (error) { message(error.message); }
 };
 byId('power-off').onclick = async () => {
     if (powerPending || !window.confirm('Fermare i motori e spegnere il Raspberry Pi?')) return;
     powerPending = true;
-    releaseDrive();
+    releaseAll();
     instrumentStatus(null);
     setText('power-state', 'Invio del comando di spegnimento…');
     try {
@@ -345,3 +510,4 @@ byId('power-off').onclick = async () => {
 };
 connection(false);
 connectWebSocket();
+video.src = '/video_feed';

@@ -227,7 +227,8 @@ def test_real_stop_errors_still_disable_accessory(passive, gpio, message, busy):
 
 def test_alert_is_strict_and_repeating(passive):
     for t, cm, hz in [(0, 40.1, 0), (.1, 40, 0), (.2, 39.9, 2500),
-                      (.35, 38, 0), (.4, 38, 2500), (.6, 30, 0),
+                      (.35, 38, 2500), (.4, 38, 0), (.5, 38, 2500),
+                      (.65, 30, 2500), (.7, 30, 0),
                       (1.1, 25, 2500), (1.15, 40, 0), (1.2, 10, 2500),
                       (1.25, None, 0), (1.3, 0, 0)]:
         passive.tick(t, {'range_cm': cm})
@@ -264,3 +265,37 @@ def test_failed_shutdown_chime_still_releases_output(passive, gpio):
     gpio.tx_pwm.side_effect = OSError()
     asyncio.run(passive.shutdown_chime())
     gpio.gpio_write.assert_called_with(7, 21, 0)
+
+
+def test_held_passive_horn_renews_and_restores_alert(passive, gpio, monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr('ingenuity.hardware.signals.time', clock)
+    for i in range(8):
+        clock.monotonic.return_value = 10 + i * .08
+        assert passive.apply('hold', until=10 + i * .08 + .3)
+        passive.tick(10 + i * .08, {'range_cm': 35})
+        assert passive.frequency == 2000
+    assert sum(c.args[2] == 2000 for c in gpio.tx_pwm.call_args_list) >= 3
+    assert passive.apply('release')
+    assert passive.frequency == 2500
+    gpio.tx_pwm.assert_called_with(7, 21, 2500, 50, 0, 450)
+
+
+@pytest.mark.parametrize('option,hz', [('2000', 2000), ('bad', 2500), ('0', 2500), ('5000', 2500)])
+def test_obstacle_tuning(monkeypatch, option, hz):
+    monkeypatch.setenv('OBSTACLE_TONE_HZ', option)
+    signals = Signals()
+    signals.drive = {'range_cm': 25}
+    assert signals._audio(10, 'stop') == (hz, .18)
+
+
+def test_obstacle_tuning_requires_passive_buzzer_and_login(gpio, monkeypatch, client):
+    url = '/api/signals/obstacle-tone'
+    assert client.post(url, json={'hz': 2000}).status_code == 401
+    login(client)
+    assert client.post(url, json={'hz': 2000}).status_code == 409
+    client.app.state.runtime.signals.passive = True
+    for invalid in [True, 999, 4001, '2000']:
+        assert client.post(url, json={'hz': invalid}).status_code == 422
+    assert client.post(url, json={'hz': 2000}).status_code == 200
+    assert client.get('/api/status').json()['signals']['alert_hz'] == 2000

@@ -231,6 +231,13 @@ e riavviare il servizio.
 
 ### ING-008 · Guida del telaio
 
+In orizzontale la telemetria scorre a sinistra, il video rimane al centro e i comandi sono a destra. Se c'è spazio sotto il video, il registro mostra i cambi di stato e gli avvisi applicativi di Ingenuity. Il server conserva in memoria gli ultimi 50 avvisi e la pagina fino a 100 eventi. **Pulisci** agisce sulla pagina. Per i log completi del servizio usare `journalctl -u ingenuity-dashboard.service`.
+
+- **Manuale** permette di guidare il telaio e muovere la gimbal. L'interruttore cambia pannello dopo aver fermato i comandi in corso.
+- **Automatica** permette di selezionare un bersaglio con **SEGUI**. La gimbal segue il soggetto. Le ruote si muovono solo tenendo premuto il comando di avvicinamento assistito, con le verifiche sui sensori già previste. **Ferma tracking** riporta alla modalità manuale.
+- **STOP** interrompe trazione, gimbal, tracking e clacson manuale. Gli avvisi automatici rimangono abilitati.
+- Per la prima prova tenere sollevate le ruote, lasciare liberi i cavi e usare pressioni brevi. I servo a rotazione continua non misurano il fine corsa.
+
 La dashboard apre un solo stream MJPEG. I pulsanti della guida richiedono pressione continua, con tastiera, mouse o touch. Senza DRIVE_PORT le ruote lavorano in simulazione. La perdita del collegamento, il rilascio del comando e STOP interrompono il rinnovo della velocità. Usare un solo worker Uvicorn.
 
 Per l'hardware installare le dipendenze del progetto nel venv con
@@ -246,11 +253,13 @@ La dashboard legge il GY-521 a 20 Hz dal bus I²C 6, indirizzo 0x68. Per install
 `.venv/bin/python -m pip install adafruit-extended-bus adafruit-circuitpython-mpu6050`.
 Il sensore può essere assente durante l'avvio. Il servizio riprova dopo un errore I²C. Le letture scadute compaiono come indisponibili.
 
-Fissare il modulo con Z verso l'alto. In `.env` impostare `IMU_X_DIRECTION` in base alla freccia +X vista nel senso di marcia. Usare `forward` per il davanti (predefinito), `right` per la destra o `left` per la sinistra. Riavviare il servizio dopo la modifica. Sul robot fermo e in piano premere **Azzera in piano** per compensare una lieve inclinazione di montaggio. Lo zero vale fino al riavvio del servizio. I quadranti usano la direzione filtrata della gravità. Durante accelerazioni e frenate la lettura può variare anche a telaio in piano.
+Fissare il modulo con Z verso l'alto. In `.env` impostare `IMU_X_DIRECTION` in base alla freccia +X vista nel senso di marcia. Usare `forward` per il davanti (predefinito), `right` per la destra o `left` per la sinistra. Riavviare il servizio dopo la modifica. Sul robot fermo e in piano premere **Azzera** per compensare una lieve inclinazione di montaggio. Lo zero vale fino al riavvio del servizio. I quadranti usano la direzione filtrata della gravità. Durante accelerazioni e frenate la lettura può variare anche a telaio in piano.
 
-I quattro pulsanti gimbal inviano un impulso per pressione. Se è selezionato un bersaglio, incluso il riaggancio, **Ferma tracking** riabilita i comandi manuali. Il pan automatico attende quando il bersaglio sta già entrando nella zona centrale e accorcia l'impulso successivo dopo una correzione ampia.
+Gimbal e clacson restano attivi finché si tiene premuto il pulsante (touch, mouse, Spazio o Invio). Il rilascio, l'uscita dall'area del tasto e la perdita di focus chiudono il collegamento di comando. Il Raspberry richiede conferme su WebSocket ogni 75 ms circa e applica una scadenza di 300 ms dall'ultima conferma valida, più il tempo del ciclo di controllo. Una pressione scaduta richiede un nuovo tocco. Il tracking esclude i movimenti manuali anche durante il riaggancio. L'API HTTP `/api/gimbal/jog` conserva il movimento a passo singolo.
 
-**OFF** chiede conferma, ferma trazione e gimbal e richiede lo spegnimento a systemd-logind. Sul Raspberry con Debian Trixie installare una volta la regola polkit del servizio:
+Il pan automatico attende quando il bersaglio sta già entrando nella zona centrale e accorcia l'impulso successivo dopo una correzione ampia.
+
+**Spegni** chiede conferma, ferma trazione e gimbal e richiede lo spegnimento a systemd-logind. Sul Raspberry con Debian Trixie installare una volta la regola polkit del servizio:
 
 ```bash
 sudo install -o root -g root -m 0644 deploy/49-ingenuity-poweroff.rules /etc/polkit-1/rules.d/49-ingenuity-poweroff.rules
@@ -301,12 +310,16 @@ in parallelo, fascia verso il positivo. Non collegare mai 5 V ai GPIO.
 Verificare che i pin siano liberi e che lgpio sia importabile nel venv.
 Impostare le variabili indicate sopra nel file .env e riavviare il servizio.
 
+#### Tono di avvicinamento
+
+Sul buzzer passivo, a robot fermo, tenere un oggetto a circa 30 cm dal sonar e confrontare le frequenze da **Tono ostacoli**. Scegliere quella che si sente meglio. La frequenza cambia il timbro e può variare il livello acustico in base alla risposta del buzzer. Il duty cycle del PWM rimane al 50%. La scelta vale per il servizio in esecuzione. Per mantenerla al riavvio impostare nel file `.env` ad esempio `OBSTACLE_TONE_HZ=2200` (intervallo 1000–4000 Hz, predefinito 2500 Hz). I buzzer attivi hanno una frequenza propria.
+
 #### Comportamento automatico (luci solo se abilitate)
 
 Il controllo automatico parte insieme al servizio, anche senza dashboard aperta.
 - Tre note crescenti all'avvio, decrescenti al comando OFF dopo lo stop dei motori.
 - Beep manuale prioritario. Solo con distanza valida inferiore a 40 cm,
-  due impulsi di 100 ms ogni 900 ms, anche da fermo. A 40 cm o senza eco
+  due impulsi di 180 ms ogni 900 ms, anche da fermo. A 40 cm o senza eco
   cessa l'allarme di distanza. L'arresto della marcia resta a 45 cm.
   Seguono in ordine di priorità retromarcia (1 Hz) e notifiche.
 - Doppio tono grave al 20% di batteria o meno, riarmato dal 25%.

@@ -1,65 +1,127 @@
 <!doctype html>
 <html lang="it">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0a1016">
   <title>Ingenuity · Controllo robot</title>
-  <link rel="stylesheet" href="/static/css/console.css">
+  <link rel="stylesheet" href="/static/css/console.css?v=8.2">
 </head>
 <body>
-<header><h1>Ingenuity</h1><span id="connection-status">OFFLINE</span>
-<button class="stop" type="button" id="power-off" disabled>⏻ OFF</button>
-<form action="/logout" method="post"><button>Esci</button></form></header>
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <path id="i-arrow" d="M12 20V4m-7 7 7-7 7 7"/>
+    <path id="i-turn" d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/>
+    <path id="i-power" d="M12 2v10M6.5 5.5a9 9 0 1 0 11 0"/>
+    <path id="i-out" d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/>
+    <path id="i-cam" d="M3 6h12v12H3zM15 10l6-4v12l-6-4"/>
+    <path id="i-horn" d="M3 9h5l7-5v16l-7-5H3zM18 9q3 3 0 6m2-9q6 6 0 12"/>
+    <path id="i-log" d="m4 6 6 6-6 6m9 0h7"/>
+    <path id="i-stats" d="M2 12h5l3-9 4 18 3-9h5"/>
+    <path id="i-aim" d="M12 2v5m0 10v5M2 12h5m10 0h5M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0"/>
+    <path id="i-drive" d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M3 11q9-4 18 0M3 12q8 0 8 9m2 0q0-9 8-9"/>
+  </defs>
+</svg>
+<header>
+  <svg class="logo" viewBox="0 0 36 32" aria-hidden="true"><path fill="currentColor" d="M0 29 14 3h7L7 29zm11 0L25 3h7L18 29zm11 0 7-13 7 13Z"/></svg>
+  <h1>Ingenuity</h1><span id="connection-status">Offline</span>
+  <button type="button" id="power-off" disabled aria-label="Spegni Raspberry Pi">{{ icon('power') }}<span>Spegni</span></button>
+  <form action="/logout" method="post"><button aria-label="Esci">{{ icon('out') }}<span>Esci</span></button></form>
+</header>
 <p id="power-state" role="status"></p>
 <main>
-<section class="pilot">
-  <div class="bar"><h2>Videocamera</h2><button id="refresh-video">Ricollega video</button></div>
-  <img id="live-video" src="/video_feed" alt="Vista dalla videocamera del robot">
-  <p id="video-message" role="status"></p>
-  <div class="gimbal-panel">
-    <h2>Gimbal manuale</h2>
-    <div class="gimbal-keys" aria-label="Movimento gimbal a piccoli passi">
-      <button data-jog="left" disabled>← Sinistra</button>
-      <button data-jog="up" disabled>↑ Su</button>
-      <button data-jog="down" disabled>↓ Giù</button>
-      <button data-jog="right" disabled>Destra →</button>
+  <aside class="telemetry panel" aria-label="Telemetria">
+    <div class="bar"><h2>{{ icon('stats') }} Telemetria</h2></div>
+    <div class="highlights">
+      <div>Ostacolo<strong id="distance">—</strong></div>
+      <div>Carica<strong id="charge">—</strong></div>
     </div>
-    <p id="jog-state" role="status">In attesa della gimbal</p>
+    {% include 'inclinometer.html' %}
+    {% for title, items in [
+      ('Navigazione', [('Batteria','voltage'),('Trazione','drive-mode'),('Ruote','motors-status'),('Angolo pan','pan-angle'),('Comando pan','pan-speed'),('Comando tilt','tilt-speed')]),
+      ('Encoder ruote', [('M1','rpm-1'),('M2','rpm-2'),('M3','rpm-3'),('M4','rpm-4')]),
+      ('Raspberry Pi', [('Temperatura','temperature-value'),('CPU','cpu-value'),('RAM','ram-value'),('Disco','disk'),('Uptime','uptime-value'),('Host','hostname'),('IP','network-ip')]),
+      ('Visione', [('Camera','camera-status'),('Video','video-fps'),('IA','ai-status'),('Inferenza','ai-inference-fps'),('Volti','face-detector'),('Rilevati','ai-objects'),('Tracking','tracking-status'),('Bersaglio','target-name')])
+    ] %}
+      <section><h3>{{ title }}</h3>
+        <dl>{% for label, id in items %}<div><dt>{{ label }}</dt><dd id="{{ id }}">—</dd></div>{% endfor %}</dl>
+      </section>
+    {% endfor %}
+    <section><div class="bar"><h3 id="signal-title">Buzzer</h3><span id="signal-state">—</span></div>
+      <p id="ambient"></p><p id="signal-info"></p>
+    </section>
+  </aside>
+
+  <div class="center">
+    <section class="video panel" aria-label="Videocamera">
+      <img id="live-video" alt="Vista dalla videocamera del robot">
+      <div class="video-tools">
+        <span>{{ icon('cam') }} <b id="stream-state">In attesa</b></span>
+        <button id="refresh-video" aria-label="Ricollega video" title="Ricollega video">{{ icon('turn') }}</button>
+      </div>
+      <div id="video-message" role="status"></div>
+    </section>
+    <section class="logs panel">
+      <div class="bar"><h2>{{ icon('log') }} Log in tempo reale</h2><button id="clear-log">Pulisci</button></div>
+      <ol id="events" aria-label="Eventi del robot"></ol>
+    </section>
   </div>
-  <div class="bar"><h2>Guida manuale</h2><strong id="drive-mode">—</strong></div>
-  <p>Tieni premuto per muovere il telaio. Rilascia per fermarlo.</p>
-  <div class="pad">
-    <button data-drive="turn_left">Ruota ↶</button><button data-drive="forward">↑ Avanti</button><button data-drive="turn_right">Ruota ↷</button>
-    <button data-drive="left">← Sinistra</button><button class="stop" id="drive-stop">STOP</button><button data-drive="right">Destra →</button>
-    <button class="reverse" data-drive="reverse">↓ Indietro</button>
-  </div>
-  <p id="drive-message" role="status"></p>
-  <div class="bar"><h2 id="signal-title">Luci e buzzer</h2><strong id="signal-state">—</strong></div>
-  <div class="bar"><span id="ambient">Luce ambiente —</span><button data-signal="auto" aria-pressed="false" disabled>Auto</button></div>
-  <div class="pad">
-    <button data-signal="front" aria-pressed="false" disabled>Anteriori</button>
-    <button data-signal="rear" aria-pressed="false" disabled>Posteriori</button>
-    <button data-signal="beep" disabled>Beep</button>
-  </div>
-  <p id="signal-info"></p>
-  <p id="signal-error" role="status"></p>
-</section>
-<div class="side">
-{% include 'inclinometer.html' %}
-<section><h2>Telemetria</h2>
-  {% for title, items in [
-    ('Alimentazione', [('Tensione batteria','voltage'),('Carica','charge')]),
-    ('Raspberry Pi', [('Temperatura CPU','temperature-value'),('CPU','cpu-value'),('RAM','ram-value'),('Disco','disk'),('Uptime','uptime-value'),('Indirizzo IP','network-ip')]),
-    ('Navigazione', [('Distanza frontale','distance'),('Angolo pan','pan-angle'),('Comando ruote','motors-status')]),
-    ('Encoder ruote', [('M1','rpm-1'),('M2','rpm-2'),('M3','rpm-3'),('M4','rpm-4')]),
-    ('Visione', [('Camera','camera-status'),('Video','video-fps'),('Rilevamento','ai-inference-fps'),('IA','ai-status')])
-  ] %}
-  <h3>{{ title }}</h3><dl>{% for label, id in items %}<div><dt>{{ label }}</dt><dd id="{{ id }}">—</dd></div>{% endfor %}</dl>
-  {% endfor %}
-</section>
-<section><div class="bar"><h2>Bersagli</h2><span id="ai-objects">0 oggetti</span></div>
-  <div id="ai-object-list">In attesa di rilevazioni</div>
-  <div class="bar"><strong id="tracking-status">IDLE</strong><button id="tracking-stop">Ferma tracking</button></div>
-  <button data-drive="approach">Tieni premuto per avvicinarti</button>
-  <p id="tracking-message" role="status"></p>
-</section>
-</div></main><script src="/static/js/dashboard.js"></script></body></html>
+
+  <aside class="controls panel" aria-label="Controlli">
+    <div class="mode">
+      <button id="mode-switch" role="switch" aria-label="Modalità automatica" aria-checked="false" disabled>
+        <span>Manuale</span><i></i><span>Automatica</span>
+      </button>
+    </div>
+    <div class="control-body">
+      <div id="manual">
+        <h2>{{ icon('drive') }} Guida</h2>
+        <div class="pad">
+          {% for key, label in [('turn_left','Ruota a sinistra'),('forward','Avanti'),('turn_right','Ruota a destra'),('left','Sinistra'),('stop','Stop'),('right','Destra'),('reverse','Indietro')] %}
+            {% if key == 'stop' %}
+              <button class="stop" id="drive-stop">STOP</button>
+            {% else %}
+              <button data-drive="{{ key }}" class="{{ key }}" title="{{ label }}" aria-label="{{ label }}" disabled>{{ icon('turn' if 'turn' in key else 'arrow') }}</button>
+            {% endif %}
+          {% endfor %}
+        </div>
+        <h2>{{ icon('aim') }} Gimbal</h2>
+        <div class="gimbal-keys">
+          {% for key, label in [('left','Sinistra'),('up','Su'),('down','Giù'),('right','Destra')] %}
+            <button data-jog="{{ key }}" class="{{ key }}" aria-label="Gimbal {{ label }}" title="{{ label }}" disabled>{{ icon('arrow') }}</button>
+          {% endfor %}
+        </div>
+        <p id="jog-state"></p>
+      </div>
+      <section id="automatic" hidden>
+        <h2>{{ icon('aim') }} Bersagli</h2>
+        <p>Seleziona un oggetto da seguire con la gimbal.</p>
+        <div id="ai-object-list">In attesa di rilevazioni</div>
+        <button id="tracking-stop" class="stop">Ferma tracking</button>
+        <button data-drive="approach" disabled>Tieni premuto per avvicinarti</button>
+      </section>
+      <button data-signal="beep" disabled>{{ icon('horn') }} Clacson</button>
+      <label id="tone-control" hidden>Tono ostacoli
+        <select id="tone" aria-label="Frequenza avviso ostacoli">
+          {% for hz in [1000, 1500, 1800, 2000, 2200, 2500, 2700, 3000, 3500, 4000] %}
+            <option value="{{ hz }}">{{ hz }} Hz</option>
+          {% endfor %}
+        </select>
+      </label>
+      <div class="lights">
+        <button data-signal="front" aria-pressed="false" hidden disabled>Anteriori</button>
+        <button data-signal="rear" aria-pressed="false" hidden disabled>Posteriori</button>
+        <button data-signal="auto" aria-pressed="false" hidden disabled>Auto</button>
+      </div>
+      <p id="signal-error" role="status"></p>
+      <p id="drive-message" role="status"></p>
+      <p id="tracking-message" role="status"></p>
+    </div>
+  </aside>
+</main>
+<script src="/static/js/dashboard.js?v=8.2"></script>
+</body>
+</html>

@@ -47,6 +47,9 @@ async def drive_socket(ws, rt):
                 action, drive.reason = approach(rt.controller.snapshot(), rt.camera.get_detection_snapshot(),
                                                 drive.readings(now), now)
             elif action in VECTORS:
+                if rt.controller and rt.controller.snapshot()['mode'] != 'IDLE':
+                    drive.reason = 'Ferma il tracking per la guida manuale'
+                    break
                 drive.reason = 'Comando manuale'
             else:
                 break

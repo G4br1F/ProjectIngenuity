@@ -22,6 +22,8 @@ from ingenuity.auth.authentication import (credentials_valid, create_access_toke
 from ingenuity.hardware.signals import Signals
 from ingenuity.navigation.drive import Drive
 from ingenuity.web.drive_socket import drive_socket
+from ingenuity.web.events import EventLog
+from ingenuity.web.hold_socket import hold_socket, release_all, release_hold
 from ingenuity.core.system_monitor import SystemMonitor
 from ingenuity.hardware.inclinometer import Inclinometer
 from ingenuity.hardware.pan_tracker import PanTracker
@@ -42,6 +44,10 @@ class Jog(BaseModel):
 
 class SignalCommand(BaseModel):
     action: Literal['front_on', 'front_off', 'rear_on', 'rear_off', 'auto', 'beep']
+
+
+class ObstacleTone(BaseModel):
+    hz: int = Field(strict=True, ge=1000, le=4000)
 
 
 class PowerOff(BaseModel):
@@ -109,6 +115,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         rt = SimpleNamespace(camera=None, gimbal=None, controller=None, tracker=TrackingManager(),
                              camera_error=None, gimbal_error=None)
         rt.shutting_down = False
+        rt.holds = {}
         rt.imu = imu_factory()
         rt.imu.start()
         rt.drive = drive_factory()
@@ -131,6 +138,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         rt.signals = Signals()
         rt.signals.start()
         app.state.runtime = rt
+        rt.events = EventLog()
+        logging.getLogger('ingenuity').addHandler(rt.events)
         try:
             try:
                 rt.camera = await asyncio.to_thread(camera_factory)
@@ -149,6 +158,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
             rt.signals.boot(time.monotonic())
             yield
         finally:
+            logging.getLogger('ingenuity').removeHandler(rt.events)
+            rt.events.close()
             rt.signals.close()
             sampler.cancel()
             await asyncio.gather(sampler, return_exceptions=True)
@@ -181,6 +192,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
     @app.post('/api/gimbal/jog', dependencies=[Depends(get_current_user)])
     async def jog(command: Jog, request: Request):
         require_running(runtime(request))
+        if 'gimbal' in runtime(request).holds:
+            raise HTTPException(409, 'Gimbal occupata')
         try:
             controller(request).jog(command.direction)
         except ValueError as exc:
@@ -211,6 +224,15 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
             raise HTTPException(503, 'Luci e buzzer non disponibili')
         return rt.signals.snapshot()
 
+    @app.post('/api/signals/obstacle-tone', dependencies=[Depends(get_current_user)])
+    async def set_tone(command: ObstacleTone, request: Request):
+        rt = runtime(request)
+        require_running(rt)
+        if not rt.signals.passive or rt.signals.chip is None:
+            raise HTTPException(409, 'Buzzer passivo non disponibile')
+        rt.signals.alert_hz = command.hz
+        return {'alert_hz': rt.signals.alert_hz}
+
     @app.post('/api/system/shutdown', dependencies=[Depends(get_current_user)], status_code=202)
     async def power_off(command: PowerOff, request: Request):
         origin = request.headers.get('origin')
@@ -221,6 +243,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         rt.shutting_down = True
         try:
             rt.drive.stop()
+            release_all(rt)
             if rt.controller:
                 rt.controller.stop_tracking()
             await rt.signals.shutdown_chime()
@@ -251,6 +274,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
     @app.post('/logout',dependencies=[Depends(get_current_user)])
     async def logout(request: Request):
         runtime(request).drive.stop()
+        release_all(runtime(request))
         if runtime(request).controller:
             runtime(request).controller.stop_tracking()
         response = RedirectResponse('/login',status_code=303)
@@ -275,6 +299,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         if runtime(request).camera is None:
             raise HTTPException(503, 'Camera non disponibile')
         runtime(request).drive.stop()
+        release_hold(runtime(request), 'gimbal')
         try:
             state = controller(request).select(selection.index,selection.version)
         except ValueError as exc:
@@ -284,6 +309,7 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
     @app.post('/api/tracking/stop',dependencies=[Depends(get_current_user)])
     async def tracking_stop(request: Request):
         runtime(request).drive.stop()
+        release_hold(runtime(request), 'gimbal')
         return {'success':True,'tracking':controller(request).stop_tracking()}
 
     @app.get('/api/tracking/status',dependencies=[Depends(get_current_user)])
@@ -314,6 +340,19 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
         return StreamingResponse(frames(),media_type='multipart/x-mixed-replace; boundary=frame',
             headers={'Cache-Control':'no-cache, no-store, must-revalidate','X-Accel-Buffering':'no'})
 
+    @app.websocket('/ws/hold/{action}')
+    async def websocket_hold(websocket: WebSocket, action: str):
+        await hold_socket(websocket, websocket.app.state.runtime, action)
+
+    @app.post('/api/stop', dependencies=[Depends(get_current_user)])
+    async def stop_all(request: Request):
+        rt = runtime(request)
+        rt.drive.stop()
+        release_all(rt)
+        if rt.controller:
+            rt.controller.stop_tracking()
+        return {'success': True}
+
     @app.websocket('/ws/drive')
     async def websocket_drive(websocket: WebSocket):
         await drive_socket(websocket, websocket.app.state.runtime)
@@ -326,7 +365,8 @@ def create_app(camera_factory=make_camera, gimbal_factory=make_gimbal, drive_fac
     @app.websocket('/ws/status')
     async def websocket_status(websocket: WebSocket):
         from ingenuity.web.websocket import status_socket
-        await status_socket(websocket,lambda: telemetry(websocket.app.state.runtime))
+        rt = websocket.app.state.runtime
+        await status_socket(websocket, lambda: telemetry(rt), rt.events)
 
     return app
 

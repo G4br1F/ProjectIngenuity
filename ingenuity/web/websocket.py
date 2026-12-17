@@ -4,7 +4,7 @@ from fastapi import HTTPException, WebSocketDisconnect
 from ingenuity.auth.authentication import verify_access_token
 
 
-async def status_socket(websocket, status_provider):
+async def status_socket(websocket, status_provider, events):
     token = websocket.cookies.get('access_token')
     origin = websocket.headers.get('origin')
     try:
@@ -15,10 +15,16 @@ async def status_socket(websocket, status_provider):
         await websocket.close(code=1008)
         return
     await websocket.accept()
+    cursor = 0
     try:
         while True:
             verify_access_token(token)
-            await websocket.send_json(await asyncio.to_thread(status_provider))
+            data = await asyncio.to_thread(status_provider)
+            records = events.after(cursor)
+            if records:
+                data['events'] = records
+                cursor = records[-1]['id']
+            await websocket.send_json(data)
             await asyncio.sleep(0.1)
     except HTTPException:
         await websocket.close(code=1008)
