@@ -17,10 +17,16 @@ class TrackingManager:
         self._version = -1
         self._reason = None
         self._lost_at = None
+        self._ambiguous_loss = False
         self._velocity = None
         self._motion_samples = 0
         self._camera_settled_at = -math.inf
         self._prediction = None
+
+    @property
+    def active(self):
+        with self._lock:
+            return self._mode != 'IDLE'
 
     def _fresh(self, batch, now):
         stamp = batch.get('captured_at')
@@ -46,6 +52,7 @@ class TrackingManager:
             self._camera_settled_at = -math.inf
             self._reason = None
             self._lost_at = None
+            self._ambiguous_loss = False
             return self.snapshot()
 
     def stop(self):
@@ -55,6 +62,7 @@ class TrackingManager:
             self._camera_settled_at = -math.inf
             self._reason = None
             self._lost_at = None
+            self._ambiguous_loss = False
             return self.snapshot()
 
     def update(self, batch, now=None):
@@ -63,7 +71,7 @@ class TrackingManager:
             if self._mode == 'IDLE' or self._target is None:
                 return self.snapshot()
             if not self._fresh(batch, now):
-                self._prediction = None
+                self._reset_motion()
                 if self._lost_at is None:
                     self._lost_at = now
                 self._mode, self._reason = 'LOST', 'stale_detection'
@@ -116,12 +124,21 @@ class TrackingManager:
             ambiguous = len(candidates) > 1 and (
                 candidates[1][0] - candidates[0][0] < 25 or
                 any(distance > self.max_distance for distance, _ in candidates))
+            if (not ambiguous and len(candidates) > 1 and predicted is not None
+                    and self._motion_samples >= 2):
+                # If two consecutive displacements support a different match
+                # than nearest-neighbour association, wait for a clearer frame.
+                residuals = [math.dist(item['center'], predicted) for _, item in candidates]
+                ambiguous = min(residuals[1:]) < residuals[0] + 25
             if not candidates or ambiguous:
                 if self._lost_at is None:
                     self._lost_at = now
                 self._mode = 'LOST'
                 self._reason = 'ambiguous_target' if ambiguous else 'target_missing'
-                self._prediction = forecast if not ambiguous and self._motion_samples >= 2 else None
+                # Keep the association hint for reacquisition, but never move
+                # blindly after an ambiguous frame, even if the next is empty.
+                self._ambiguous_loss |= ambiguous
+                self._prediction = forecast if not self._ambiguous_loss and self._motion_samples >= 2 else None
             else:
                 self._target = deepcopy(candidates[0][1])
                 cx, cy = self._target['center']
@@ -137,6 +154,7 @@ class TrackingManager:
                 self._last_seen = batch['captured_at']
                 self._mode, self._reason = 'TRACKING', None
                 self._lost_at = None
+                self._ambiguous_loss = False
             return self.snapshot()
 
     def _reset_motion(self):

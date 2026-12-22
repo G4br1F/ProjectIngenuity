@@ -131,12 +131,14 @@ class Camera:
                 # RGB888 in Picamera2 is already BGR in a NumPy array.
                 frame = self.picam2.capture_array('main')
                 captured = time.monotonic()
+                clean = frame.copy()
                 with self._condition:
-                    self.latest_frame = frame.copy()
+                    self.latest_frame = clean
                     self._captured_at = captured
                     self._camera_error = None
                     self.camera_fps = 0.0 if previous is None else 1/max(captured-previous, 1e-6)
-                    batch = deepcopy(self._batch)
+                    # Published batches are replaced, never edited by the overlay.
+                    batch = self._batch
                     request = self._detail_request
                 # Only the capture worker touches the matcher, always on clean pixels.
                 try:
@@ -183,17 +185,24 @@ class Camera:
             self._stop_event.wait(max(0, 1/self.VIDEO_FPS-(time.monotonic()-start)))
 
     def _vision_loop(self):
-        last_capture = None
+        last_capture = last_published = None
         while not self._stop_event.is_set():
             start = time.monotonic()
             with self._condition:
-                frame = None if self.latest_frame is None else self.latest_frame.copy()
+                frame = self.latest_frame
                 stamp = self._captured_at
+                version = self._batch['version']
             if frame is None or stamp == last_capture or start-stamp > self.STALE_AFTER:
                 self._stop_event.wait(.05)
                 continue
             last_capture = stamp
             try:
+                if last_published != version:
+                    # Only the inference worker owns the face history. A capture
+                    # failure must not bridge people across a camera restart.
+                    self.faces.history.previous.clear()
+                    self._previous_inference = None
+                frame = frame.copy()
                 # Let Ultralytics letterbox once, preserving the aspect ratio.
                 result = self.model(frame, imgsz=self.imgsz, conf=.5, iou=.3, verbose=False)[0]
                 height, width = frame.shape[:2]
@@ -214,9 +223,13 @@ class Camera:
                     self._invalidate(ai_error='Inferenza troppo lenta: risultato scaduto')
                     continue
                 with self._condition:
-                    if self._stop_event.is_set() or self._camera_error is not None:
+                    # With one inference worker, a version change during model()
+                    # means invalidation, even if capture has already recovered.
+                    if (self._stop_event.is_set() or self._camera_error is not None
+                            or self._batch['version'] != version):
                         continue
-                    self._batch = {'version': self._batch['version']+1, 'captured_at': stamp,
+                    last_published = version + 1
+                    self._batch = {'version': last_published, 'captured_at': stamp,
                                    'objects': detections, 'size': [width,height]}
                     self._anchor_frame = frame
                     self._detail_request = self._detail_result = None
@@ -268,7 +281,8 @@ class Camera:
         return self.get_detection_snapshot()['objects']
 
     def get_detection_version(self):
-        return self.get_detection_snapshot()['version']
+        with self._condition:
+            return self._batch['version']
 
     def get_status(self):
         now = time.monotonic()

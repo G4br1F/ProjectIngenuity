@@ -275,6 +275,9 @@ function updateDashboard(data) {
     byId('distance').classList.toggle('warning', drive.range_cm > 0 && drive.range_cm < 40);
     byId('charge').classList.toggle('warning', Boolean(data.signals?.low));
     setText('target-name', tracking.target?.class ?? '—');
+    const obs = tracking.observation;
+    setText('aim-offset', obs ? obs.dx_px + ' / ' + obs.dy_px + ' px' : '—');
+    setText('aim-age', obs ? obs.age_ms + ' ms' : '—');
     setText('face-detector', camera.face_enabled ? camera.face_detector : 'Disattivato');
     setText('stream-state', videoFailed || !camera.online ? 'Offline' : 'Live · ' + Number(camera.fps ?? 0).toFixed(1) + ' FPS');
     setText('disk', data.disk + '%');
@@ -285,7 +288,9 @@ function updateDashboard(data) {
     document.querySelectorAll('[data-drive]').forEach(button => {
         button.disabled = switching || powerPending || data.shutting_down || drive.mode === 'errore'
             || videoFailed || !camera.online || (button.dataset.drive === 'approach'
-                ? !auto || tracking.mode !== 'TRACKING' : auto || tracking.mode !== 'IDLE');
+                ? !auto || tracking.mode !== 'TRACKING' || Boolean(tracking.error)
+                  || Boolean(tracking.control_reason?.startsWith('face_'))
+                : auto || tracking.mode !== 'IDLE');
     });
     setText('camera-status', camera.online ? 'online' : 'offline');
     byId('camera-status')?.classList.toggle('status-ok', Boolean(camera.online));

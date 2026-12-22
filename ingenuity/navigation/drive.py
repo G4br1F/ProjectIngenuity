@@ -20,6 +20,10 @@ def approach(tracking, batch, sensors, now):
             or tracking['version'] != batch['version']
             or not 0 <= now - stamp <= 0.45):
         return 'stop', 'Attendo un bersaglio osservato di recente'
+    if target.get('class') == 'person' and 'aim_kind' in target:
+        if (target['aim_kind'] != 'face' or not target.get('aim_center')
+                or now >= target.get('face_valid_until', math.inf)):
+            return 'stop', 'Attendo la conferma del volto'
     pan = sensors.get('pan_deg')
     distance = sensors.get('range_cm')
     if pan is None or distance is None:

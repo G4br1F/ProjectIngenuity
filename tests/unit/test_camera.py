@@ -132,3 +132,40 @@ def test_selection_history_is_bounded_and_copies_exact_batch():
     copy=camera.get_selection_snapshot(20);copy['objects'].clear()
     assert camera.get_selection_snapshot(20)['objects']
     with pytest.raises(ValueError):camera.get_selection_snapshot(0)
+
+
+def test_old_inference_cannot_reappear_after_camera_reconnect(monkeypatch):
+    """Disconnect and recover while the first model call is still running."""
+    first = threading.Event()
+    release = threading.Event()
+    second = threading.Event()
+    finish = threading.Event()
+    monkeypatch.setenv('INFERENCE_INTERVAL', '0.05')
+    picam = Picam()
+
+    def model(*args, **kwargs):
+        if not first.is_set():
+            first.set()
+            assert release.wait(3)
+        else:
+            second.set()
+            assert finish.wait(3)
+        box = SimpleNamespace(xyxy=[[10, 10, 40, 40]], conf=[.9], cls=[0])
+        return [SimpleNamespace(boxes=[box], names={0: 'cup'})]
+
+    camera = Camera(picam_factory=lambda: picam, model_factory=lambda: model)
+    try:
+        assert first.wait(3)
+        camera._invalidate(camera_error='disconnected')
+        wait_until(lambda: camera.get_status()['online'])
+        release.set()
+        assert second.wait(3)
+        assert not camera.get_status()['ai_online']
+        assert camera.get_detection_snapshot()['objects'] == []
+        finish.set()
+        wait_until(lambda: camera.get_status()['ai_online'])
+        assert camera.get_detections()[0]['class'] == 'cup'
+    finally:
+        release.set()
+        finish.set()
+        camera.stop()

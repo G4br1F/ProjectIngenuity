@@ -48,6 +48,8 @@ class PanTracker:
         self._stop_event = threading.Event()
         self._thread = None
         self._last_stamp = float('-inf')
+        self._batch_cache = None
+        self._observation_data = None
         self._pan_hold = False
         self._release_since = None
         self._release_sign = 0
@@ -79,6 +81,7 @@ class PanTracker:
             self._thread.start()
 
     def _halt(self):
+        self._observation_data = None
         self._manual_until = None
         self._needs_stop = True
         self.gimbal.stop()
@@ -90,8 +93,8 @@ class PanTracker:
 
     def select(self, index, version):
         with self._lock:
-            now = self.clock()
             current = self.camera.get_detection_snapshot()
+            now = self.clock()
             resolver = getattr(self.camera, 'get_selection_snapshot', None)
             selected = resolver(version) if resolver else current
             # Validate and associate on a temporary tracker; rejected clicks leave
@@ -107,9 +110,11 @@ class PanTracker:
                              if item == state['target'])
             self._halt()
             self.tracker.select(current, index_now, current['version'], now)
+            self._error = None
             self._pulse_active = False
             self._pulse_until = 0.0
             self._observe_after = now + self.SETTLE_SECONDS
+            self._batch_cache = current
             self._last_stamp = current['captured_at']
             self._clear_detail()
             self._pan_hold = False
@@ -120,7 +125,7 @@ class PanTracker:
             self._centered = [True, True]
             self._reset_pan_filter()
             self._reset_tilt_filter()
-            width = current['size'][0]
+            width, height = current['size']
             target = state['target']
             self._aim_kind = target.get('aim_kind', 'box')
             self._control_reason = None
@@ -128,10 +133,15 @@ class PanTracker:
             if point is None:
                 self._control_reason = self._aim_kind
                 return self.snapshot()
-            self._stable_pan_error((point[0]-width/2)/(width/2))
-            if self.tilt_enabled:
-                height = current['size'][1]
-                self._stable_tilt_error((point[1]-height/2)/(height/2))
+            error = (point[0]-width/2)/(width/2)
+            tilt_error = (point[1]-height/2)/(height/2)
+            if now - self._last_stamp <= self.OBSERVATION_MAX_AGE:
+                # The first eligible observation can already be moving inwards.
+                if self._aim_kind == 'face':
+                    self._motion.update(self._last_stamp, (error, tilt_error))
+                self._stable_pan_error(error)
+                if self.tilt_enabled:
+                    self._stable_tilt_error(tilt_error)
             return self.snapshot()
 
     def jog(self, direction):
@@ -173,6 +183,7 @@ class PanTracker:
     def stop_tracking(self):
         with self._lock:
             self.tracker.stop()
+            self._batch_cache = None
             self._clear_detail()
             self._control_reason = None
             self._aim_kind = None
@@ -309,10 +320,17 @@ class PanTracker:
         return math.copysign(calibrated+0.05*gain, desired)
 
     @staticmethod
-    def _limit_face_error(filtered, raw):
+    def _limit_error(filtered, raw):
         if filtered is None:
             return None
         return math.copysign(min(abs(filtered), abs(raw)), raw)
+
+    @staticmethod
+    def _approaching_center(error, rate, deadband, age):
+        # Account for image age and servo response. A forecast may only veto
+        # a pulse, never command one or reverse its direction.
+        horizon = min(0.30, 0.15 + max(0.0, age))
+        return error * rate < 0 and abs(error) - horizon * abs(rate) <= deadband
 
     def _face_reversals(self):
         return (DirectionReversal(self.FACE_DEADBAND, 0.19),
@@ -362,15 +380,27 @@ class PanTracker:
         self._speed[axis] = speed
         self._coast_until = now+duration
         self._coasted = True
+        # The old image-space forecast no longer describes this camera view.
+        self.tracker.camera_moved(self._coast_until)
         reversal.commanded(error[axis])
 
+    def _finish_coast(self, now):
+        settle = self.FACE_TILT_SETTLE_SECONDS if self._speed[1] else self.FACE_SETTLE_SECONDS
+        self._halt()
+        self._observe_after = now + settle
+        self.tracker.camera_moved(self._observe_after)
+
     def step(self, now=None):
-        now = self.clock() if now is None else now
         with self._lock:
+            live_clock = now is None
+            if live_clock:
+                now = self.clock()
             if self._stop_event.is_set() or self._needs_stop:
                 self._halt()
                 return
             # Stop expired outputs before taking a potentially slow camera lock.
+            if self._coast_until is not None and now >= self._coast_until:
+                self._finish_coast(now)
             if self._pulse_active:
                 for axis, deadline in enumerate((self._pulse_until, self._tilt_until)):
                     if self._speed[axis] and now >= deadline:
@@ -382,7 +412,16 @@ class PanTracker:
                 return
             if self.camera is None:
                 return
-            batch = self.camera.get_detection_snapshot()
+            if not self._pulse_active and self._coast_until is None and not self.tracker.active:
+                return
+            # At 200 control ticks/s the same detection batch is reused many
+            # times. Detail frames and expiry checks still run on every tick.
+            version = getattr(self.camera, 'get_detection_version', None)
+            batch = self._batch_cache
+            if batch is None or version is None or version() != batch['version']:
+                batch = self._batch_cache = self.camera.get_detection_snapshot()
+            if live_clock:
+                now = self.clock()
             state = self.tracker.update(batch, now)
             width, height = batch['size']
             settle = self.SETTLE_SECONDS
@@ -392,10 +431,9 @@ class PanTracker:
                 if (state['mode'] == 'LOST' and state['reason'] == 'target_missing'
                         and now < self._coast_until):
                     return
-                coast_settle = self.FACE_TILT_SETTLE_SECONDS if self._speed[1] else self.FACE_SETTLE_SECONDS
-                self._halt()
-                self._observe_after = now + coast_settle
+                self._finish_coast(now)
             if state['mode'] != 'TRACKING':
+                self._observation_data = None
                 if self._pulse_active:
                     self._observe_after = now + settle
                     self.tracker.camera_moved(self._observe_after)
@@ -410,9 +448,7 @@ class PanTracker:
                 self._reset_pan_filter()
                 self._reset_tilt_filter()
                 return
-            if self._coasted:
-                self.tracker.camera_moved(self._observe_after)
-                self._coasted = False
+            self._coasted = False
             target = state['target']
             kind = target.get('aim_kind', 'box')
             point = self._aim_point(target)
@@ -420,6 +456,7 @@ class PanTracker:
             if now >= face_deadline:
                 kind, point = 'face_missing', None
             if point is None or kind != self._aim_kind:
+                self._observation_data = None
                 if self._pulse_active:
                     self._observe_after = now + settle
                     self.tracker.camera_moved(self._observe_after)
@@ -441,6 +478,8 @@ class PanTracker:
             pan_deadband = self.FACE_DEADBAND if face else self.ENTER_DEADBAND
             tilt_deadband = self.FACE_TILT_DEADBAND if face else self.ENTER_DEADBAND
             stamp, (x, y) = self._observation(batch, target, point, now)
+            if stamp > self._last_stamp and stamp >= self._observe_after:
+                self._observation_data = (stamp, round(x-width/2), round(y-height/2))
             error = (x-width/2)/(width/2)
             tilt_error = (y-height/2)/(height/2)
             if self._pulse_active:
@@ -481,14 +520,15 @@ class PanTracker:
             stable_error = self._stable_pan_error(pan_sample, stamp)
             stable_tilt = self._stable_tilt_error(tilt_sample, tilt_rate if face else 0.0) if self.tilt_enabled else None
             # The median confirms direction, but may lag an approaching target.
-            stable_error = self._limit_face_error(stable_error, error)
-            if (stable_error is not None and abs(error) < 0.32 and error * pan_rate < 0
-                    and abs(error) - 0.15 * abs(pan_rate) <= pan_deadband):
+            stable_error = self._limit_error(stable_error, error)
+            stable_tilt = self._limit_error(stable_tilt, tilt_error)
+            if self._approaching_center(error, pan_rate, pan_deadband, now - stamp):
                 stable_error = None
+            if self._approaching_center(tilt_error, tilt_rate, tilt_deadband, now - stamp):
+                stable_tilt = None
             if face:
                 if not self._reversals[0].observe(error, stamp):
                     stable_error = None
-                stable_tilt = self._limit_face_error(stable_tilt, tilt_error)
                 tilt_reversal = self._reversals[1]
                 if not tilt_reversal.observe(tilt_error, stamp):
                     stable_tilt = None
@@ -575,7 +615,13 @@ class PanTracker:
 
     def snapshot(self):
         with self._lock:
-            return {**self.tracker.snapshot(), 'actuation': 'enabled',
+            observation = None
+            if self._observation_data is not None:
+                stamp, dx, dy = self._observation_data
+                age = self.clock() - stamp
+                if 0 <= age <= self.OBSERVATION_MAX_AGE:
+                    observation = {'dx_px': dx, 'dy_px': dy, 'age_ms': round(age * 1000)}
+            return {**self.tracker.snapshot(), 'actuation': 'enabled', 'observation': observation,
                     'pan_speed': self._speed[0], 'tilt_speed': self._speed[1],
                     'tilt_enabled': self.tilt_enabled, 'error': self._error,
                     'aim_kind': self._aim_kind, 'control_reason': self._control_reason}
