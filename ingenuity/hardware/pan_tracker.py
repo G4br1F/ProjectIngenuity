@@ -530,7 +530,13 @@ class PanTracker:
                 if not self._reversals[0].observe(error, stamp):
                     stable_error = None
                 tilt_reversal = self._reversals[1]
-                if not tilt_reversal.observe(tilt_error, stamp):
+                # A continuous passage through the centre is different from
+                # a stationary overshoot on the other side after one pulse.
+                crossing = self.tilt_enabled and tilt_reversal.crossing_center(
+                    tilt_error, stamp, confirmed=target.get('face_source') != 'visual')
+                if crossing:
+                    stable_tilt = tilt_error
+                if not tilt_reversal.observe(tilt_error, stamp) and not crossing:
                     stable_tilt = None
                 if tilt_reversal.last * tilt_error < 0:
                     # Use the calibrated breakaway command for a reversal.

@@ -160,10 +160,6 @@ class FaceLocator:
                 for person in people:
                     if person['aim_kind'] == 'face':
                         person['_face_score'] = scores[tuple(person['face_box'])]
-                        _, top, _, bottom = person['box']
-                        if person['aim_center'][1] > top+0.72*(bottom-top):
-                            person['aim_kind'] = 'face_rejected'
-                            del person['face_box'], person['aim_center'], person['_face_score']
                 self.history.update(frame, people, time.monotonic() if stamp is None else stamp)
             self.error = None
         except Exception as exc:

@@ -20,6 +20,7 @@ def gpio(monkeypatch):
     io.gpiochip_open.return_value = 7
     io.TX_PWM = 0
     io.tx_busy.return_value = 1
+    io.tx_pwm.return_value = io.tx_room.return_value = 9
     io.BAD_PWM_MICROS = -86
     io.error_text.return_value = 'bad PWM micros'
     io.error = GpioError
@@ -160,8 +161,8 @@ def test_passive_only(passive, gpio):
     gpio.gpio_claim_output.assert_called_once_with(7, 21, 0)
     assert not passive.apply('front_on')
     assert passive.apply('beep')
-    assert passive.snapshot()['tone_hz'] == 2000
-    gpio.tx_pwm.assert_called_once_with(7, 21, 2000, 50, 0, 400)
+    assert passive.snapshot()['tone_hz'] == 2500
+    gpio.tx_pwm.assert_called_once_with(7, 21, 2500, 50, 0, 500)
     passive.tick(passive.horn_until + .01, {})
     gpio.tx_pwm.assert_called_with(7, 21, 0, 0)
     gpio.gpio_write.assert_called_once_with(7, 21, 0)
@@ -201,7 +202,7 @@ def test_repeated_beeps_after_finite_pwm_expires(passive, gpio, monkeypatch):
         passive.tick(start + .22, {})
         assert passive.snapshot()['ready']
         assert not passive.state['beep']
-    assert gpio.tx_pwm.call_args_list == [call(7, 21, 2000, 50, 0, 400)] * 3
+    assert gpio.tx_pwm.call_args_list == [call(7, 21, 2500, 50, 0, 500)] * 3
     assert gpio.gpio_write.call_args_list == [call(7, 21, 0)] * 3
 
 
@@ -274,8 +275,10 @@ def test_held_passive_horn_renews_and_restores_alert(passive, gpio, monkeypatch)
         clock.monotonic.return_value = 10 + i * .08
         assert passive.apply('hold', until=10 + i * .08 + .3)
         passive.tick(10 + i * .08, {'range_cm': 35})
-        assert passive.frequency == 2000
-    assert sum(c.args[2] == 2000 for c in gpio.tx_pwm.call_args_list) >= 3
+        assert passive.frequency == 2500
+    assert len(gpio.tx_pwm.call_args_list) >= 3
+    assert all(c.args[2] == 2500 and c.args[-1] > 0 for c in gpio.tx_pwm.call_args_list)
+    gpio.gpio_write.assert_not_called()
     assert passive.apply('release')
     assert passive.frequency == 2500
     gpio.tx_pwm.assert_called_with(7, 21, 2500, 50, 0, 450)
@@ -299,3 +302,31 @@ def test_obstacle_tuning_requires_passive_buzzer_and_login(gpio, monkeypatch, cl
         assert client.post(url, json={'hz': invalid}).status_code == 422
     assert client.post(url, json={'hz': 2000}).status_code == 200
     assert client.get('/api/status').json()['signals']['alert_hz'] == 2000
+
+
+@pytest.mark.parametrize('hz', [1000, 4000])
+def test_selected_frequency_reaches_horn_and_obstacle_pwm(passive, gpio, hz):
+    passive.alert_hz = hz
+    assert passive.apply('hold', until=time.monotonic() + .30)
+    gpio.tx_pwm.assert_called_with(7, 21, hz, 50, 0, round(hz * .2))
+    assert passive.apply('release')
+    gpio.tx_pwm.assert_called_with(7, 21, 0, 0)
+    passive.tick(time.monotonic(), {'range_cm': 22})
+    gpio.tx_pwm.assert_called_with(7, 21, hz, 50, 0, round(hz * .18))
+
+
+def test_horn_never_builds_a_queue_or_uses_infinite_pwm(passive, gpio, monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr('ingenuity.hardware.signals.time', clock)
+    clock.monotonic.return_value = 10
+    passive.apply('hold', until=10.30)
+    gpio.tx_room.return_value = 8
+    for t in (10.12, 10.21, 10.31):
+        clock.monotonic.return_value = t
+        passive.apply('hold', until=t+.30)
+    assert gpio.tx_pwm.call_count == 1
+    gpio.tx_busy.return_value = 0
+    passive.tick(10.36, {})
+    gpio.tx_pwm.assert_called_with(7, 21, 2500, 50, 0, 250)
+    passive.tick(10.62, {})
+    assert not passive.frequency

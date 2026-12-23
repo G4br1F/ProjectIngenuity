@@ -269,3 +269,37 @@ def test_stationary_tilt_overshoot_does_not_repeat_after_reversal_and_dropouts()
         assert gimbal.speed == [0, 0]
     publish(21, 12.34, 72)
     assert gimbal.speed == [0, .20]
+
+
+def test_tilt_follows_a_real_descent_soon_after_rising():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    cam.batch = batch(2, 10, [face_target(110)])
+    control.select(0, 2)
+    cam.batch = batch(3, 10.1, [face_target(110)])
+    control.step(10.105)
+    assert gimbal.speed[1] > 0
+    control.step(10.21)
+    # Once the camera settles, the face crosses centre and keeps moving down.
+    for version, y in enumerate((270, 317, 376), 4):
+        stamp = 10.42 + (version-4)*.1
+        cam.batch = batch(version, stamp, [face_target(y)])
+        control.step(stamp+.005)
+        if version < 6:
+            assert gimbal.speed == [0, 0]
+    assert gimbal.speed == [0, -.30]
+    control.step(10.73)
+    assert gimbal.speed == [0, 0]
+
+
+def test_tilt_does_not_reverse_on_a_single_jump_after_center():
+    cam, gimbal, _, control = setup(tilt_enabled=True)
+    cam.batch = batch(2, 10, [face_target(110)])
+    control.select(0, 2)
+    cam.batch = batch(3, 10.1, [face_target(110)])
+    control.step(10.105)
+    control.step(10.21)
+    for version, y in enumerate((270, 380, 380, 380), 4):
+        stamp = 10.42 + (version-4)*.1
+        cam.batch = batch(version, stamp, [face_target(y)])
+        control.step(stamp+.005)
+        assert gimbal.speed == [0, 0]

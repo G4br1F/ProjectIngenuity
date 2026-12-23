@@ -138,3 +138,41 @@ def test_weak_face_detection_only_retains_a_confirmed_face(locator, monkeypatch)
     boxes[:] = [(126, 40, 60, 70, .92), (225, 40, 50, 60, .81)]
     locator.enrich(frame, [target], 11)
     assert target['aim_center'] == [156, 75]
+
+
+@pytest.mark.parametrize('matching_pixels', [True, False])
+def test_lowered_face_needs_agreement_between_detector_and_image(locator, monkeypatch, matching_pixels):
+    rng = np.random.default_rng(42)
+    frame = rng.integers(0, 256, (240, 320, 3), dtype=np.uint8)
+    target = person(frame)
+    boxes = [(120, 100, 60, 60, .95)]
+    monkeypatch.setattr(locator, '_yunet_faces', lambda image: boxes)
+    for stamp in (10, 10.20):
+        locator.enrich(frame, [target], stamp)
+    assert target['face_source'] == 'detected'
+    boxes[:] = [(120, 164, 60, 60, .95)]
+    moved = np.roll(frame, 64, axis=0) if matching_pixels else frame
+    locator.enrich(moved, [target], 10.45)
+    if matching_pixels:
+        assert target['face_source'] == 'detected'
+        assert target['aim_center'] == [150, 194]
+    else:
+        assert target['aim_kind'] == 'face_rejected'
+        assert 'aim_center' not in target
+
+
+def test_packaged_yunet_keeps_a_face_during_descent_and_return(locator):
+    # Reuse the portrait fixture with a fixed body box to simulate YOLO lag.
+    portrait = cv2.imread(str(Path(__file__).parent / 'data/grace_hopper.jpg'))
+    portrait = cv2.resize(portrait, (300, 350))
+    target = person(np.zeros((384, 384, 3), dtype=np.uint8))
+    offsets = [0, 0, 40, 80, 120, 160, 180, 150, 100, 50, 0]
+    for i, offset in enumerate(offsets):
+        transform = np.float32([[1, 0, 42], [0, 1, offset]])
+        frame = cv2.warpAffine(portrait, transform, (384, 384))
+        locator.enrich(frame, [target], 10+i*.18)
+        if i == 0:
+            assert target['aim_kind'] == 'face_pending'
+            continue
+        assert target['aim_kind'] == 'face'
+        assert target['aim_center'][1] == pytest.approx(128+offset, abs=15)

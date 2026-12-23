@@ -1,8 +1,6 @@
 /* Versioned selections: never use an index against a different detection batch. */
 const byId = id => document.getElementById(id);
 const setText = (id, text) => { const el = byId(id); if (el && el.textContent !== text) el.textContent = text; };
-let displayedVersion = -1;
-let renderedKey = null;
 let lastMessage = 0;
 let reconnectTimer;
 let socket;
@@ -80,11 +78,10 @@ function connection(online) {
         instrumentStatus(null);
         releaseAll();
         document.querySelectorAll('[data-drive]').forEach(button => { button.disabled = true; });
-        renderedKey = null;
+        resetObjects();
         setText('drive-message', 'Telemetria non disponibile');
         setText('camera-status', 'stato sconosciuto');
         setText('ai-status', 'stato sconosciuto');
-        document.querySelectorAll('.tracking-button').forEach(b => { b.disabled = true; });
     }
 }
 async function trackingRequest(path, body) {
@@ -109,7 +106,7 @@ tone.onchange = async () => {
     try {
         const result = await trackingRequest('/api/signals/obstacle-tone', {hz: Number(tone.value)});
         setText('signal-error', '');
-        logEvent('Buzzer', 'Avviso ostacoli · ' + result.alert_hz + ' Hz');
+        logEvent('Buzzer', 'Clacson e ostacoli · ' + result.alert_hz + ' Hz');
     } catch (error) {
         setText('signal-error', error.message);
     } finally {
@@ -184,60 +181,98 @@ document.querySelectorAll('[data-signal]').forEach(button => {
         }
     };
 });
+const slots = new TargetSlots();
+const objectList = byId('ai-object-list');
+const rows = new Map();
+
+function resetObjects() {
+    slots.reset();
+    rows.clear();
+    setText('target-count', '');
+    objectList.replaceChildren();
+    objectList.scrollTop = 0;
+}
+
+function createObjectRow(track) {
+    const row = document.createElement('div');
+    row.className = 'ai-object-item';
+    row.style.gridRow = String(track.slot + 1);
+    const label = document.createElement('span');
+    const button = document.createElement('button');
+    button.className = 'tracking-button';
+    button.type = 'button';
+    button.textContent = 'SEGUI';
+    let pressed;
+    button.addEventListener('pointerdown', () => { pressed = track.selection; });
+    button.addEventListener('pointercancel', () => { pressed = null; });
+    button.addEventListener('click', async event => {
+        // Freeze both fields, not just the version, while the finger is down.
+        const selection = event.detail ? pressed : track.selection;
+        pressed = null;
+        if (!selection || !track.selection || !rows.has(track) || !auto || switching ||
+            selecting || !available(button) || !latest.camera_data.ai_online) return;
+        releaseAll();
+        selecting = true;
+        modeSwitch.disabled = true;
+        button.disabled = true;
+        try {
+            const result = await trackingRequest('/api/tracking/select', selection);
+            setText('tracking-status', result.tracking.mode);
+            message('Bersaglio selezionato');
+        } catch (error) { message(error.message); }
+        finally { selecting = false; }
+    });
+    row.append(label, button);
+    rows.set(track, row);
+    objectList.append(row);
+    return row;
+}
+
 function updateObjects(camera, tracking) {
-    const container = byId('ai-object-list');
-    if (!container || !auto || switching || selecting) return;
-    const key = `${camera.version}:${camera.ai_online}:${tracking.actuation}`;
-    if (key === renderedKey || container.matches(':active')) return;
-    renderedKey = key;
-    if (!Array.isArray(camera.objects) || camera.objects.length === 0)
-        container.replaceChildren();
-    const detections = Array.isArray(camera.objects) ? camera.objects : [];
-    displayedVersion = camera.version;
-    if (!detections.length) {
-        container.textContent = 'Nessun oggetto rilevato';
+    if (!auto || switching) return;
+    if (!camera.ai_online) {
+        if (slots.version !== null) resetObjects();
+        objectList.dataset.empty = 'Rilevamento non disponibile';
         return;
     }
-    if (!container.firstElementChild) container.textContent = '';
-    while (container.children.length > detections.length) container.lastElementChild.remove();
-    detections.forEach((detection, index) => {
-        const existing = container.children[index];
-        if (existing) {
-            existing.firstChild.textContent = detection.class + ' ' + (Number(detection.confidence)*100).toFixed(1) + '%';
-            existing.lastChild.disabled = !camera.ai_online || tracking.actuation !== 'enabled';
-            return;
+    slots.update(camera.version, camera.objects ?? [], performance.now());
+    const visible = slots.rows();
+    const present = new Set(visible);
+    let removed = false;
+    for (const [track, row] of rows) {
+        if (!present.has(track)) {
+            removed = true;
+            row.remove();
+            rows.delete(track);
         }
-        const row = document.createElement('div');
-        row.className = 'ai-object-item';
-        const label = document.createElement('span');
-        label.textContent = `${detection.class} ${(Number(detection.confidence) * 100).toFixed(1)}%`;
-        const button = document.createElement('button');
-        button.className = 'tracking-button';
-        button.type = 'button';
-        button.textContent = 'SEGUI';
-        button.disabled = !camera.ai_online || tracking.actuation !== 'enabled';
-        let pressedVersion;
-        button.addEventListener('pointerdown', () => { pressedVersion = displayedVersion; });
-        button.addEventListener('pointercancel', () => { pressedVersion = undefined; });
-        button.addEventListener('click', async event => {
-            if (!auto || switching || selecting || !latest || powerPending || latest.shutting_down) return;
-            releaseAll();
-            selecting = true;
-            modeSwitch.disabled = true;
-            const version = event.detail && pressedVersion !== undefined ? pressedVersion : displayedVersion;
-            pressedVersion = undefined;
-            button.disabled = true;
-            try {
-                const result = await trackingRequest('/api/tracking/select', {index, version});
-                setText('tracking-status', result.tracking.mode);
-                message('Bersaglio selezionato');
-            } catch (error) { message(error.message); }
-            finally { selecting = false; renderedKey = null; }
+    }
+    setText('target-count', visible.length ? String(visible.length) : '');
+    objectList.dataset.empty = slots.tracks.length ? 'Verifica in corso…' : 'Nessun oggetto rilevato';
+    for (const track of visible) {
+        const row = rows.get(track) ?? createObjectRow(track);
+        const object = track.object;
+        const confidence = (Number(object.confidence) * 100).toFixed(0) + '%';
+        const text = object.class + ' · ' + (track.selection ? confidence : 'in attesa');
+        if (row.firstChild.textContent !== text) row.firstChild.textContent = text;
+        row.classList.toggle('waiting', !track.selection);
+        row.lastChild.disabled = !track.selection || selecting || tracking.actuation !== 'enabled'
+            || powerPending || latest.shutting_down;
+    }
+    // Keep occupied rows fixed. Scroll only if expired rows left the entire
+    // viewport empty (e.g. the last of six objects is the only one left).
+    if (removed && visible.length && !objectList.matches(':active')) {
+        const bounds = objectList.getBoundingClientRect();
+        const inView = visible.some(track => {
+            const rect = rows.get(track).getBoundingClientRect();
+            return rect.bottom > bounds.top + 1 && rect.top < bounds.bottom - 1;
         });
-        row.append(label, button);
-        container.append(row);
-    });
+        if (!inView) {
+            const first = rows.get(visible[0]).getBoundingClientRect();
+            objectList.scrollTop += first.top - bounds.top;
+        }
+    }
 }
+
 function updateDashboard(data) {
     lastMessage = Date.now();
     latest = data;
@@ -352,7 +387,7 @@ function setMode(automatic) {
     byId('manual').hidden = auto;
     byId('automatic').hidden = !auto;
     document.querySelector('.control-body').scrollTop = 0;
-    renderedKey = null;
+    resetObjects();
     message('');
     logEvent('Guida', auto ? 'Modalità automatica' : 'Modalità manuale');
 }

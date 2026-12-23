@@ -19,7 +19,8 @@ class Signals:
         self.passive = os.getenv('BUZZER_TYPE', 'passive') != 'active'
         self.lights = os.getenv('LIGHTS_ENABLED', '0') == '1'
         self.frequency = 0
-        self.refresh_at = 0
+        self._pwm_end = 0
+        self._single_room = 0
         try:
             self.alert_hz = int(os.getenv('OBSTACLE_TONE_HZ', '2500'))
             if not 1000 <= self.alert_hz <= 4000:
@@ -135,7 +136,7 @@ class Signals:
             self.sound, self.sound_start = mode, now
         elapsed = now - self.sound_start + 1e-8
         if mode == 'Manuale':
-            return 2000, 0.2
+            return self.alert_hz, 0.2
         if mode == 'Retromarcia' and elapsed % 1 < 0.25:
             return 1200, 0.25
         if mode == 'Ostacolo':
@@ -169,9 +170,25 @@ class Signals:
                 self.io.gpio_write(self.chip, pin, 0)
         if hz:
             # Finite bursts also stop if the event loop stalls.
-            self.io.tx_pwm(self.chip, pin, hz, 50, 0, round(hz * duration))
+            self._single_room = self.io.tx_pwm(self.chip, pin, hz, 50, 0, round(hz * duration))
             self.frequency = hz
         self.state['beep'] = bool(hz)
+
+    def _extend_horn(self, now, hz):
+        # Queue at most one continuation behind the active finite burst.
+        # Avoid stopping PWM and pulling the pin low on every heartbeat.
+        pin = self.pins['beep']
+        end = max(now, self._pwm_end) + .10
+        if end > self.horn_until:
+            return
+        if not self.io.tx_busy(self.chip, pin, self.io.TX_PWM):
+            self._pwm_end = now
+            self._single_room = self.io.tx_pwm(self.chip, pin, hz, 50, 0, round(hz * .10))
+        elif self.io.tx_room(self.chip, pin, self.io.TX_PWM) >= self._single_room:
+            self.io.tx_pwm(self.chip, pin, hz, 50, 0, round(hz * .10))
+        else:
+            return
+        self._pwm_end = max(now, self._pwm_end) + .10
 
     def _render(self, now):
         action = self.drive.get('action', 'stop')
@@ -200,12 +217,11 @@ class Signals:
         previous_sound = self.sound
         hz, duration = self._audio(now, action)
         if self.passive:
-            # Renew finite PWM bursts only while an operator is still present.
-            renew = self.sound == 'Manuale' and now >= self.refresh_at and now + .05 < self.horn_until
-            if hz != self.frequency or (hz and self.sound != previous_sound) or renew:
-                if self.sound == 'Manuale':
-                    self.refresh_at = now + 0.14
+            if hz != self.frequency or (hz and self.sound != previous_sound):
                 self._tone(hz, duration)
+                self._pwm_end = now + duration
+            elif self.sound == 'Manuale' and self._pwm_end - now <= .10:
+                self._extend_horn(now, hz)
         else:
             outputs['beep'] = bool(hz)
         for name, on in outputs.items():

@@ -1,5 +1,6 @@
 """Confirm face detections and bridge short detection gaps using image evidence."""
 from dataclasses import dataclass
+import math
 
 from ingenuity.vision.detail import DetailMatch
 
@@ -56,6 +57,24 @@ class FaceHistory:
                 strong = person.pop('_face_score') >= self.NEW_FACE_SCORE
                 consistent = old and overlap(relative_face(face, body),
                                              relative_face(old.face, old.body)) >= 0.20
+                # During a crouch the face can move rapidly within the YOLO
+                # box. Only a recent confirmed template plus a strong new
+                # detection can override the ordinary position/overlap gate.
+                x, y = person['aim_center']
+                fraction = (y-body[1])/(body[3]-body[1])
+                low = fraction > .72
+                if ((low or not consistent) and strong and fraction <= .90
+                        and len(people) == len(previous) == 1 and old and old.matcher
+                        and stamp-old.stamp < self.BRIDGE_WINDOW):
+                    matched = old.matcher.locate(frame, stamp-old.stamp)
+                    tolerance = max(4, .20 * min(face[2]-face[0], face[3]-face[1]))
+                    if matched and math.dist(matched, (x, y)) <= tolerance:
+                        consistent = True
+                        low = False
+                if low:
+                    person['aim_kind'] = 'face_rejected'
+                    del person['face_box'], person['aim_center']
+                    continue
                 current = Observation(body, face, stamp)
                 if consistent and (strong or old.matcher is not None):
                     current.matcher = DetailMatch(frame, face, person['aim_center'])

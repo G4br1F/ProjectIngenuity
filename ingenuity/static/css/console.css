@@ -108,7 +108,7 @@ dd { text-align: right; overflow-wrap: anywhere }
 #mode-switch[aria-checked=true] i { background: #30bf83 }
 #mode-switch[aria-checked=true] i::after { transform: translateX(1.32em) }
 #mode-switch[aria-checked=true] span:last-child, #mode-switch[aria-checked=false] span:first-child { color: var(--ink) }
-.pad, .gimbal-keys, .lights, #ai-object-list { display: grid; gap: .5rem; margin: .8rem 0 1.15rem }
+.pad, .gimbal-keys, .lights { display: grid; gap: .5rem; margin: .8rem 0 1.15rem }
 .pad { grid-template-columns: repeat(3,minmax(0,1fr)) }
 .reverse { grid-column: 2 }
 .reverse .icon, .down .icon { transform: rotate(180deg) }
@@ -127,9 +127,31 @@ dd { text-align: right; overflow-wrap: anywhere }
 [data-signal=beep] { color: #ffda95; background: #352c20; border-color: #705432 }
 #tone-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem; margin-top: .65rem; color: var(--muted); font-size: .9rem }
 #tone { background: var(--bg); color: var(--ink); font: inherit; padding: .5rem .3rem; border-radius: .55rem; border: 1px solid var(--line) }
-.ai-object-item { padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere }
-.tracking-button { color: var(--accent); font-size: .82rem; flex: none }
-#ai-object-list { max-height: 32dvh; overflow-y: auto }
+/* The command positions are independent of detection count and label length. */
+#target-count { margin-left: auto; font-size: .9em; color: var(--muted) }
+#ai-object-list {
+  --row: max(44px, 3.35rem);
+  display: grid; grid-auto-rows: var(--row); align-content: start;
+  height: clamp(calc(2 * var(--row)), 25dvh, calc(5 * var(--row)));
+  margin-top: .55rem; overflow: hidden auto; overscroll-behavior: contain;
+  overflow-anchor: none; scrollbar-width: thin; scrollbar-color: #3a5061 transparent;
+  background: #0b131b; border-radius: .65rem;
+}
+#ai-object-list:empty::before { content: attr(data-empty); color: var(--muted); font-size: .9rem; padding: .6rem }
+.ai-object-item { min-width: 0; padding: 0 .4rem; border-bottom: 1px solid var(--line); gap: .3rem }
+.ai-object-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .93rem }
+.ai-object-item.waiting { color: var(--muted) }
+.tracking-button { color: var(--accent); font-size: .85rem; flex: none; min-height: 38px; padding: .35rem .65rem }
+@media (orientation: landscape) and (max-height: 540px) {
+  #ai-object-list { height: calc(2 * var(--row)); margin-top: 4px }
+  #tracking-stop, [data-drive=approach] { margin-top: 5px }
+  #automatic h2 { font-size: .95rem }
+  #tone-control { font-size: .83rem }
+}
+@media (orientation: landscape) and (max-height: 355px) {
+  #automatic h2 { display: none }
+  #ai-object-list { height: var(--row) }
+}
 @media (orientation: landscape) and (max-width: 1040px), (orientation: landscape) and (max-height: 570px) {
   :root { --pad: 8px; --gap: 6px; font-size: 12px; --key: clamp(36px, 11dvh, 50px) }
   main { grid-template-columns: minmax(146px,1fr) minmax(0,2.25fr) minmax(182px,1fr) }

@@ -1,4 +1,5 @@
 """Image-space motion measured while the gimbal is stationary."""
+from collections import deque
 import math
 
 
@@ -38,6 +39,24 @@ class DirectionReversal:
     def reset_evidence(self):
         self.opposing = None
         self.center_since = None
+        self._crossing = deque(maxlen=3)
+
+    def crossing_center(self, error, stamp, *, confirmed):
+        """Evidence for a real change of direction after the gimbal settled."""
+        if not confirmed:
+            self._crossing.clear()
+            return False
+        self._crossing.append((stamp, error))
+        if len(self._crossing) != 3 or self.last * error >= 0:
+            return False
+        (start, first), (middle, second), _ = self._crossing
+        side = math.copysign(1, error)
+        return (abs(first) <= self.centered_at + .08
+                and abs(error) >= max(.25, self.reverse_at)
+                and .09 <= stamp-start <= .65
+                and 0 < middle-start <= .35 and 0 < stamp-middle <= .35
+                and (second-first)*side >= .04 and (error-second)*side >= .04
+                and (error-first)*side >= .16)
 
     def observe(self, error, stamp):
         magnitude = abs(error)
