@@ -9,7 +9,7 @@ from test_tracking import batch, setup
 
 
 @pytest.mark.parametrize("direction,axis,percent,pulse_us", [
-    ("right", 0, -40, 1400), ("down", 1, -38, 1405),
+    ("right", 0, -56, 1360), ("down", 1, -38, 1405),
     ("left", 0, 20, 1550), ("up", 1, 28, 1570),
 ])
 def test_held_command_reaches_pwm_and_never_drops_after_start(direction, axis, percent, pulse_us):
@@ -41,7 +41,7 @@ def test_timed_out_hold_stays_stopped_on_late_packet(direction):
     assert not any(g.speed)
 
 
-@pytest.mark.parametrize('x,expected', [(60, .2), (900, -.4)])
+@pytest.mark.parametrize('x,expected', [(60, .2), (900, -.56)])
 def test_delayed_inference_near_side_uses_effective_command(x, expected):
     cam,g,_,c = setup()
     cam.batch = batch(2, 10, [person(x)])
@@ -67,7 +67,7 @@ def test_persistent_side_does_not_starve_vertical_axis():
     assert g.speed == [0,-.38]
 
 
-@pytest.mark.parametrize("next_y,expected_ms", [(355,60),(325,40),(280,0)])
+@pytest.mark.parametrize("next_y,expected_ms", [(355,40),(325,20),(280,0)])
 def test_tilt_uses_fresh_post_settle_feedback(next_y, expected_ms):
     cam,g,_,c = setup()
     cam.batch = batch(2,10,[person(480,355)])
@@ -75,7 +75,7 @@ def test_tilt_uses_fresh_post_settle_feedback(next_y, expected_ms):
     cam.batch = batch(3,10.1,[person(480,355)])
     c.step(10.105)
     assert g.speed == [0,-.38]
-    assert c._tilt_until == pytest.approx(10.145)
+    assert c._tilt_until == pytest.approx(10.125)
     c.step(10.15)
     for version,stamp in enumerate((10.31,10.38,10.48,10.58),4):
         cam.batch = batch(version,stamp,[person(480,next_y)])
@@ -113,7 +113,7 @@ def test_second_edge_pulse_requires_fresh_frames_and_stops_at_two_cycles(x):
 
 
 @pytest.mark.parametrize('key', ['PAN_NEGATIVE_PERCENT','TILT_NEGATIVE_PERCENT'])
-@pytest.mark.parametrize('setting', ['-40','0','41','nan'])
+@pytest.mark.parametrize('setting', ['-40','0','61','nan'])
 def test_invalid_pwm_overrides_fail_before_motion(monkeypatch, key, setting):
     g = driver()
     monkeypatch.setenv(key,setting)
@@ -140,7 +140,7 @@ def test_diagnostics_keep_requested_pulse_after_braking_without_restarting_it():
     c.select(0,2)
     cam.batch = batch(3,10.1,[person(480,460)])
     c.step(10.105)
-    expected = dict(id=1, pan_pct=0, pan_ms=0, tilt_pct=-38, tilt_ms=60)
+    expected = dict(id=1, pan_pct=0, pan_ms=0, tilt_pct=-38, tilt_ms=40)
     assert c.snapshot()['last_correction'] == expected
     cam.batch = batch(4,10.125,[person(480,270)])
     c.step(10.13)
@@ -161,7 +161,7 @@ def test_far_tilt_can_add_one_period_only_and_never_extends_a_live_pulse():
         c.step(t+.005)
         if version in (3,4,6,7,9):
             assert g.speed == [0,-.38]
-            assert c._tilt_until == pytest.approx({3:10.165,4:10.165,6:10.585,7:10.585,9:10.995}[version])
+            assert c._tilt_until == pytest.approx({3:10.145,4:10.145,6:10.565,7:10.565,9:10.975}[version])
         else:
             assert not any(g.speed)
         if version in (4,7,9):
@@ -184,3 +184,38 @@ def test_edge_retry_cancelled_when_evidence_changes(outcome):
         cam.batch = batch(4,10.35,items[outcome])
         c.step(10.36)
     assert c._edge_trial is None and not any(g.speed)
+
+
+@pytest.mark.parametrize('side', [-1,1])
+def test_face_disappears_before_body_touches_side(side):
+    cam,g,_,c = setup()
+    cam.batch = batch(2,10,[person(480+side*300)])
+    c.select(0,2)
+    cam.batch = batch(3,10.20,[person(480+side*315,missing=True)])
+    c.step(10.51)
+    assert g.speed[0]*side < 0 and not g.speed[1]
+    assert abs(g.speed[0]) <= .40
+    c.step(10.531)
+    assert not any(g.speed)
+
+
+def test_tilt_retries_only_after_new_evidence_and_caps_travel():
+    cam,g,_,c = setup()
+    cam.batch = batch(2,10,[person(480,355)])
+    c.select(0,2)
+    for i,ms in enumerate((20,40,60,60)):
+        stamp = 10.1+i*.5
+        for j in range(2):
+            cam.batch = batch(3+2*i+j,stamp+j*.08,[person(480,355)])
+            c.step(stamp+j*.08+.005)
+            if g.speed[1]:
+                break
+        assert c.snapshot()['last_correction']['tilt_ms'] == ms
+        c.step(c._tilt_until+.001)
+        assert not any(g.speed)
+
+
+def test_tilt_maximum_does_not_increase_with_pan(monkeypatch):
+    monkeypatch.setenv('TILT_NEGATIVE_PERCENT','41')
+    with pytest.raises(ValueError):
+        setup()

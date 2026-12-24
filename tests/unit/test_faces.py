@@ -144,7 +144,7 @@ def test_face_uses_shorter_pan_and_calibrated_tilt_pulse(point, expected):
     if expected[0]:
         assert control._pulse_until == pytest.approx(10.100)
     else:
-        assert control._tilt_until-10.08 == pytest.approx(.060)
+        assert control._tilt_until-10.08 == pytest.approx(.040)
 
 
 def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
@@ -215,7 +215,7 @@ def test_tilt_tracks_rising_face_without_extra_boost():
     control.step(10.21)
     assert gimbal.speed[0] == 0
     assert gimbal.speed[1] == .20
-    assert control._tilt_until == pytest.approx(10.25)
+    assert control._tilt_until == pytest.approx(10.23)
 
 
 def test_horizontal_pulse_grows_at_constant_drive_when_face_moves_away():

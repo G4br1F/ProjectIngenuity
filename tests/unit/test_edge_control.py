@@ -45,7 +45,7 @@ def test_confirmed_face_near_edge_prioritizes_pan_over_small_tilt(side):
     c._last_face_axis = 0  # ordinary alternation would pick tilt
     cam.batch = batch(3, 10.1, [target])
     c.step(10.105)
-    assert g.speed == ([.20, 0] if side < 0 else [-.40, 0])
+    assert g.speed == ([.20, 0] if side < 0 else [-.56, 0])
 
 
 def test_clipping_is_not_a_change_of_person_or_permission_to_match_any_box():
@@ -101,7 +101,7 @@ def test_edge_recovery_requires_matching_live_body(case):
     assert not any(g.speed)
 
 
-@pytest.mark.parametrize('y,seconds', [(210,.040),(330,.040),(75,.060),(465,.060)])
+@pytest.mark.parametrize('y,seconds', [(210,.020),(330,.020),(75,.040),(465,.040)])
 def test_tilt_travel_budget_depends_on_error(y, seconds):
     cam, g, _, c = setup()
     cam.batch = batch(2, 10, [face_target(y)])
@@ -125,8 +125,8 @@ def test_tilt_brakes_before_reaching_center_on_a_fast_return():
     cam.batch = batch(3,10.1,[face_target(75)])
     c.step(10.105)
     assert g.speed[1] > 0
-    cam.batch = batch(4,10.15,[face_target(215)])
-    c.step(10.155)
+    cam.batch = batch(4,10.13,[face_target(215)])
+    c.step(10.135)
     assert not any(g.speed)
 
 
@@ -140,7 +140,7 @@ def test_tilt_does_not_move_on_prediction_during_dropout():
         assert not any(g.speed)
 
 
-@pytest.mark.parametrize('polarity,steady', [(-1,-.40),(1,.20)])
+@pytest.mark.parametrize('polarity,steady', [(-1,-.56),(1,.20)])
 def test_right_hold_maintains_drive_through_renewals(polarity, steady):
     _,g,_,c = setup(pan_direction=polarity)
     c.stop_tracking()
@@ -209,7 +209,7 @@ def test_tilt_reversal_stays_short_even_far_from_center():
         cam.batch = batch(version,t,[face_target(470)])
         c.step(t+.005)
     assert g.speed[1] == -.38
-    assert c._tilt_until == pytest.approx(10.845)
+    assert c._tilt_until == pytest.approx(10.825)
 
 
 def test_static_face_near_edge_can_recover_after_a_previous_reversal():
@@ -223,4 +223,4 @@ def test_static_face_near_edge_can_recover_after_a_previous_reversal():
         c.step(t+.005)
         if t < 10.5:
             assert not any(g.speed)
-    assert g.speed == [-.40,0]
+    assert g.speed == [-.56,0]

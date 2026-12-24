@@ -26,9 +26,9 @@ class PanTracker:
     MAX_PULSE_SECONDS = 0.035
     MIN_PULSE_SECONDS = 0.020
     SETTLE_SECONDS = 0.060
-    TILT_FINE_SECONDS = 0.040
-    TILT_FAR_SECONDS = 0.060
-    PAN_EDGE = 0.70
+    TILT_FINE_SECONDS = 0.020
+    TILT_FAR_SECONDS = 0.040
+    PAN_EDGE = 0.60
     FACE_DEADBAND = 0.12
     FACE_SETTLE_SECONDS = 0.120
     OBSERVATION_MAX_AGE = 0.45
@@ -50,10 +50,10 @@ class PanTracker:
             raise ValueError('PAN_DIRECTION e TILT_DIRECTION devono essere -1 o 1')
         # Tune negative offsets independently of positive commands and neutral.
         # Keep direction separate from magnitude, including on reversed mounts.
-        pan_pct = int(os.getenv('PAN_NEGATIVE_PERCENT', '40'))
+        pan_pct = int(os.getenv('PAN_NEGATIVE_PERCENT', '56'))
         tilt_pct = int(os.getenv('TILT_NEGATIVE_PERCENT', '38'))
-        if not (20 <= pan_pct <= 40 and 20 <= tilt_pct <= 40):
-            raise ValueError('PAN_NEGATIVE_PERCENT e TILT_NEGATIVE_PERCENT richiedono valori fra 20 e 40')
+        if not (20 <= pan_pct <= 60 and 20 <= tilt_pct <= 40):
+            raise ValueError('PAN_NEGATIVE_PERCENT deve essere 20..60 e TILT_NEGATIVE_PERCENT 20..40')
         self._negative = (-pan_pct/100, -tilt_pct/100)
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -336,6 +336,9 @@ class PanTracker:
             return 0.0
         # Modulate the travel time rather than crossing the negative dead zone.
         if desired < 0:
+            # Reserve the higher continuous drive for large horizontal errors.
+            if axis == 0 and abs(error) < self.PAN_EDGE:
+                return max(-.40, self._negative[axis])
             return self._negative[axis]
         if axis == 1:
             return .20
@@ -353,10 +356,10 @@ class PanTracker:
             return short
         budget = self.TILT_FAR_SECONDS if abs(error) >= .55 else short
         if self._tilt_trial is not None:
-            started, previous = self._tilt_trial
+            started, previous, duration = self._tilt_trial
             if (0 < now-started <= 1.2 and previous*error > 0
                     and abs(error) >= .90*abs(previous)):
-                budget += .020
+                budget = min(.060, max(budget, duration+.020))
         return budget
 
     @staticmethod
@@ -444,9 +447,9 @@ class PanTracker:
         stamp, width = batch['captured_at'], batch['size'][0]
         horizontal = 2*target['center'][0]/width-1
         if (stamp < self._observe_after or stamp <= seen or now+self.MIN_PULSE_SECONDS-seen > .55
-                or not 0 <= now-stamp <= .25 or abs(horizontal) < .55
+                or not 0 <= now-stamp <= .35 or abs(horizontal) < .60
                 or previous*horizontal <= 0 or self._reversals[0].last*horizontal < 0
-                or not same_frame_edge(old_box, target['box'], width)
+                or not same_frame_edge(old_box, target['box'], width, margin_fraction=.10)
                 or sum(o.get('class') == 'person' for o in batch['objects']) != 1):
             return
         self._edge_version = batch['version']
@@ -464,7 +467,8 @@ class PanTracker:
         }
 
     def _start_pan_step(self, error, now, *, gentle):
-        speed = self._command(error, 0, gentle=gentle)
+        # Without a current face keep the recovery step at the old limit.
+        speed = max(-.40, self._command(error, 0, gentle=gentle))
         if not speed:
             return
         self.gimbal.pan(speed)
@@ -705,8 +709,12 @@ class PanTracker:
             # Keep at least one nominal 50 Hz PWM period.
             if pan > 0:
                 duration = max(0.020, duration * 0.75)
-            # A single PWM cycle may not move a loaded pan. Only try two
-            # cycles on a newly confirmed face still at the same edge.
+            # At the edge, allow two PWM periods on a confirmed outward
+            # trajectory or after a fresh measurement of little progress.
+            if (pan and face and abs(error) >= self.PAN_EDGE and
+                    target.get('face_source') == 'detected' and
+                    self._motion.outward(0) and self._reversals[0].last*error >= 0):
+                duration = self.EDGE_RETRY_SECONDS
             if (pan and just_panned_here and abs(error) >= .90*abs(self._edge_trial[1])
                     and error*pan_rate >= -.02):
                 duration = self.EDGE_RETRY_SECONDS
@@ -751,7 +759,7 @@ class PanTracker:
                 self.gimbal.pan(pan)
             if tilt:
                 self.gimbal.tilt(tilt)
-                self._tilt_trial = None if target.get('face_source') == 'visual' else (now, tilt_error)
+                self._tilt_trial = None if target.get('face_source') == 'visual' else (now, tilt_error, tilt_duration)
             self._speed = [pan, tilt]
             self._record_correction(pan, duration, tilt, tilt_duration)
             self._error = None

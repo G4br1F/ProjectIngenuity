@@ -5,12 +5,12 @@ import threading
 import time
 
 
-def same_frame_edge(a, b, extent, *, vertical=False):
-    """Two overlapping body boxes cut off by the same side of the image."""
+def same_frame_edge(a, b, extent, *, vertical=False, margin_fraction=.03):
+    """Two overlapping body boxes near the same side of the image."""
     if vertical:
         a = a[1], a[0], a[3], a[2]
         b = b[1], b[0], b[3], b[2]
-    margin = .03*extent
+    margin = margin_fraction*extent
     if not (max(a[0], b[0]) <= margin or min(a[2], b[2]) >= extent-1-margin):
         return False
     overlap_x = min(a[2], b[2])-max(a[0], b[0])

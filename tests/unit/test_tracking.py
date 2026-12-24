@@ -109,7 +109,7 @@ def start_pulse(x=800):
 
 def test_pulse_not_extended_and_waits_for_post_stop_capture():
     cam,gimbal,tracker,c=start_pulse()
-    assert gimbal.speed[0]==-.40
+    assert gimbal.speed[0]==-.56
     deadline=c._pulse_until
     cam.batch=batch(3,10.09)
     c.step(10.10)
@@ -124,7 +124,7 @@ def test_pulse_not_extended_and_waits_for_post_stop_capture():
     assert gimbal.speed==[0,0]
     cam.batch=batch(6,deadline+.12)
     c.step(deadline+.13)
-    assert gimbal.speed[0]==-.40
+    assert gimbal.speed[0]==-.56
 
 
 def test_shorter_correction_near_center_and_after_crossing():
@@ -161,7 +161,7 @@ def test_rejected_selection_preserves_active_target():
     before=t.snapshot()
     with pytest.raises(ValueError): c.select(0,999)
     assert t.snapshot()==before
-    assert g.speed[0]==-.40
+    assert g.speed[0]==-.56
 
 
 def test_old_displayed_batch_resolves_reordered_target():
@@ -266,7 +266,7 @@ def test_servo_stays_stopped_through_detection_dropout():
 def test_directional_duration_limits(offset):
     _,g_cw,_,cw=start_pulse(480-offset)
     _,g_ccw,_,ccw=start_pulse(480+offset)
-    assert g_cw.speed[0]==.2 and g_ccw.speed[0]==-.40
+    assert g_cw.speed[0]==.2 and g_ccw.speed[0]==(-.56 if offset>=288 else -.40)
     ccw_duration=ccw._pulse_until-10.08
     cw_duration=cw._pulse_until-10.08
     assert cw_duration==pytest.approx(max(.020,.75*ccw_duration))
@@ -333,10 +333,10 @@ def start_axes(x=480, y=100, enabled=True):
 
 
 @pytest.mark.parametrize('y,speed', [(100, .20), (440, -.38)])
-def test_first_far_tilt_runs_60ms_with_pan_centered(y, speed):
+def test_first_far_tilt_runs_40ms_with_pan_centered(y, speed):
     cam, g, tracker, c = start_axes(y=y)
     assert g.speed == [0, speed]
-    c.step(10.131)
+    c.step(10.118)
     assert g.speed == [0, speed]  # does not stop at the old 20-35ms pan limit
     c.step(10.181)
     assert g.speed == [0, 0]
@@ -346,23 +346,23 @@ def test_first_far_tilt_runs_60ms_with_pan_centered(y, speed):
 
 def test_pan_stops_at_own_deadline_while_tilt_continues():
     cam, g, tracker, c = start_axes(800, 100)
-    assert g.speed == [-.40, .20]
-    c.step(10.12)
+    assert g.speed == [-.56, .20]
+    c.step(10.116)
     assert g.speed == [0, .20]
-    cam.batch = batch(4, 10.13, [obj(800, 100)])
-    c.step(10.135)
+    cam.batch = batch(4, 10.117, [obj(800, 100)])
+    c.step(10.119)
     assert g.speed == [0, .20]
-    assert c._tilt_until == pytest.approx(10.14)
+    assert c._tilt_until == pytest.approx(10.12)
     c.step(10.181)
     assert g.speed == [0, 0]
 
 
 def test_tilt_centered_stops_only_tilt():
     cam, g, tracker, c = start_axes(800, 150)
-    assert g.speed == [-.40, .20]
+    assert g.speed == [-.56, .20]
     cam.batch = batch(4, 10.09, [obj(800, 270)])
     c.step(10.10)
-    assert g.speed == [-.40, 0]
+    assert g.speed == [-.56, 0]
 
 
 def test_pan_centered_does_not_stop_tilt():
@@ -374,12 +374,10 @@ def test_pan_centered_does_not_stop_tilt():
 
 def test_tilt_crossing_center_stops_without_immediate_reversal():
     cam, g, tracker, c = start_axes(y=200)
-    # Three samples needed near centre; seed a third fresh batch.
-    cam.batch = batch(4, 10.10, [obj(480, 200)])
-    c.step(10.11)
     assert g.speed[1] == .20
-    cam.batch = batch(5, 10.12, [obj(480, 300)])
-    c.step(10.13)
+    cam.batch = batch(4, 10.09, [obj(480, 300)])
+    c.step(10.095)
+    assert c._tilt_until > 10.095
     assert g.speed == [0, 0]
 
 
@@ -422,12 +420,12 @@ def test_tilt_disabled_stays_stopped():
         assert g.speed == [0, 0]
 
 
-def test_tilt_cannot_start_when_image_expires_before_60ms():
+def test_tilt_cannot_start_when_image_expires_before_40ms():
     cam, g, tracker, c = setup(tilt_enabled=True)
     cam.batch = batch(2, 10, [obj(480, 100)])
     c.select(0, 2)
     cam.batch = batch(3, 10.07, [obj(480, 100)])
-    c.step(10.47)  # 50 ms left in the 450 ms observation window
+    c.step(10.49)  # 30 ms left in the 450 ms observation window
     assert g.speed == [0, 0]
 
 
