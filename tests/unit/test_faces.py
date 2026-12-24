@@ -129,7 +129,7 @@ def test_detector_failure_keeps_yolo_objects(monkeypatch):
 
 
 @pytest.mark.parametrize('point, expected', [
-    ([700, 270], [-.34*.78, 0]),
+    ([700, 270], [-.40, 0]),
     ([480, 70], [0, .20]),
 ])
 def test_face_uses_shorter_pan_and_calibrated_tilt_pulse(point, expected):
@@ -142,9 +142,9 @@ def test_face_uses_shorter_pan_and_calibrated_tilt_pulse(point, expected):
     control.step(10.08)
     assert gimbal.speed == expected
     if expected[0]:
-        assert 0.020 <= control._pulse_until-10.08 <= 0.026
+        assert control._pulse_until == pytest.approx(10.100)
     else:
-        assert control._tilt_until-10.08 == pytest.approx(.080)
+        assert control._tilt_until-10.08 == pytest.approx(.060)
 
 
 def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
@@ -165,7 +165,7 @@ def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
         assert gimbal.speed == [0, 0]
     cam.batch = batch(version+1, 10.65, [face_target(410)])
     control.step(10.651)
-    assert gimbal.speed == [0, -.30]
+    assert gimbal.speed == [0, -.38]
 
 
 def test_face_will_not_act_on_delayed_inference():
@@ -215,10 +215,10 @@ def test_tilt_tracks_rising_face_without_extra_boost():
     control.step(10.21)
     assert gimbal.speed[0] == 0
     assert gimbal.speed[1] == .20
-    assert control._tilt_until == pytest.approx(10.27)
+    assert control._tilt_until == pytest.approx(10.25)
 
 
-def test_horizontal_speed_increases_when_face_moves_away():
+def test_horizontal_pulse_grows_at_constant_drive_when_face_moves_away():
     def command(next_x):
         cam, gimbal, _, control = setup()
         target = face_target(270)
@@ -230,9 +230,10 @@ def test_horizontal_speed_increases_when_face_moves_away():
         target['aim_center'] = [next_x, 270]
         cam.batch = batch(4, 10.20, [target])
         control.step(10.21)
-        return abs(gimbal.speed[0])
+        assert gimbal.speed == [-.40, 0]
+        return control._pulse_until - 10.21
 
-    assert 0 < command(620) < command(720) <= .34
+    assert .0199 < command(620) < command(720) <= .026
 
 
 def test_stationary_tilt_overshoot_does_not_repeat_after_reversal_and_dropouts():
@@ -261,7 +262,7 @@ def test_stationary_tilt_overshoot_does_not_repeat_after_reversal_and_dropouts()
         publish(version, stamp, y)
         assert gimbal.speed == [0, 0]
     publish(15, 11.52, 425)
-    assert gimbal.speed == [0, -.30]
+    assert gimbal.speed == [0, -.38]
     control.step(11.64)
 
     for version, stamp in enumerate((11.84, 11.94, 12.04, 12.14, 12.24), 16):
@@ -286,7 +287,7 @@ def test_tilt_follows_a_real_descent_soon_after_rising():
         control.step(stamp+.005)
         if version < 6:
             assert gimbal.speed == [0, 0]
-    assert gimbal.speed == [0, -.30]
+    assert gimbal.speed == [0, -.38]
     control.step(10.73)
     assert gimbal.speed == [0, 0]
 

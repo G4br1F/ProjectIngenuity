@@ -109,7 +109,7 @@ def start_pulse(x=800):
 
 def test_pulse_not_extended_and_waits_for_post_stop_capture():
     cam,gimbal,tracker,c=start_pulse()
-    assert gimbal.speed[0]==-.34
+    assert gimbal.speed[0]==-.40
     deadline=c._pulse_until
     cam.batch=batch(3,10.09)
     c.step(10.10)
@@ -124,12 +124,12 @@ def test_pulse_not_extended_and_waits_for_post_stop_capture():
     assert gimbal.speed==[0,0]
     cam.batch=batch(6,deadline+.12)
     c.step(deadline+.13)
-    assert gimbal.speed[0]==-.34
+    assert gimbal.speed[0]==-.40
 
 
 def test_shorter_correction_near_center_and_after_crossing():
     _,g,_,near=start_pulse(540)
-    assert g.speed[0]==-.34
+    assert g.speed[0]==-.40
     _,_,_,far=start_pulse(900)
     assert near._pulse_until < far._pulse_until
     assert near._pulse_until-10.08 >= near.MIN_PULSE_SECONDS-1e-9
@@ -139,7 +139,7 @@ def test_shorter_correction_near_center_and_after_crossing():
 def test_effective_commands_center_and_inversion():
     _,_,_,c=setup()
     assert c._command(0,0)==0
-    assert c._command(.5,0)==-.34
+    assert c._command(.5,0)==-.40
     assert c._command(-.5,0)==.2
     c._speed[0]=.2
     assert c._command(.5,0)==0
@@ -161,7 +161,7 @@ def test_rejected_selection_preserves_active_target():
     before=t.snapshot()
     with pytest.raises(ValueError): c.select(0,999)
     assert t.snapshot()==before
-    assert g.speed[0]==-.34
+    assert g.speed[0]==-.40
 
 
 def test_old_displayed_batch_resolves_reordered_target():
@@ -266,7 +266,7 @@ def test_servo_stays_stopped_through_detection_dropout():
 def test_directional_duration_limits(offset):
     _,g_cw,_,cw=start_pulse(480-offset)
     _,g_ccw,_,ccw=start_pulse(480+offset)
-    assert g_cw.speed[0]==.2 and g_ccw.speed[0]==-.34
+    assert g_cw.speed[0]==.2 and g_ccw.speed[0]==-.40
     ccw_duration=ccw._pulse_until-10.08
     cw_duration=cw._pulse_until-10.08
     assert cw_duration==pytest.approx(max(.020,.75*ccw_duration))
@@ -296,7 +296,7 @@ def test_near_center_needs_three_new_consistent_batches():
             assert g.speed==[0,0]
             for repeat in range(5): c.step(stamp+.012+repeat*.001)
             assert g.speed==[0,0]
-        else: assert g.speed[0]==-.34
+        else: assert g.speed[0]==-.40
 
 
 def test_center_measurement_clears_previous_motion_evidence():
@@ -332,8 +332,8 @@ def start_axes(x=480, y=100, enabled=True):
     return cam, g, tracker, c
 
 
-@pytest.mark.parametrize('y,speed', [(100, .20), (440, -.30)])
-def test_far_tilt_runs_80ms_with_pan_centered(y, speed):
+@pytest.mark.parametrize('y,speed', [(100, .20), (440, -.38)])
+def test_first_far_tilt_runs_60ms_with_pan_centered(y, speed):
     cam, g, tracker, c = start_axes(y=y)
     assert g.speed == [0, speed]
     c.step(10.131)
@@ -346,23 +346,23 @@ def test_far_tilt_runs_80ms_with_pan_centered(y, speed):
 
 def test_pan_stops_at_own_deadline_while_tilt_continues():
     cam, g, tracker, c = start_axes(800, 100)
-    assert g.speed == [-.34, .20]
+    assert g.speed == [-.40, .20]
     c.step(10.12)
     assert g.speed == [0, .20]
     cam.batch = batch(4, 10.13, [obj(800, 100)])
-    c.step(10.14)
+    c.step(10.135)
     assert g.speed == [0, .20]
-    assert c._tilt_until == pytest.approx(10.16)
+    assert c._tilt_until == pytest.approx(10.14)
     c.step(10.181)
     assert g.speed == [0, 0]
 
 
 def test_tilt_centered_stops_only_tilt():
     cam, g, tracker, c = start_axes(800, 150)
-    assert g.speed == [-.34, .20]
+    assert g.speed == [-.40, .20]
     cam.batch = batch(4, 10.09, [obj(800, 270)])
     c.step(10.10)
-    assert g.speed == [-.34, 0]
+    assert g.speed == [-.40, 0]
 
 
 def test_pan_centered_does_not_stop_tilt():
@@ -422,12 +422,12 @@ def test_tilt_disabled_stays_stopped():
         assert g.speed == [0, 0]
 
 
-def test_tilt_cannot_start_when_image_expires_before_80ms():
+def test_tilt_cannot_start_when_image_expires_before_60ms():
     cam, g, tracker, c = setup(tilt_enabled=True)
     cam.batch = batch(2, 10, [obj(480, 100)])
     c.select(0, 2)
     cam.batch = batch(3, 10.07, [obj(480, 100)])
-    c.step(11.50)  # 70ms freshness remaining
+    c.step(10.47)  # 50 ms left in the 450 ms observation window
     assert g.speed == [0, 0]
 
 

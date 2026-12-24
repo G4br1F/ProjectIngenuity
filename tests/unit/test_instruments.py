@@ -54,8 +54,8 @@ class Tests(unittest.TestCase):
         self.control = PanTracker(self.camera, self.servos, TrackingManager(),
                                   autostart=False, clock=lambda: 10)
 
-    def test_manual_up_uses_extra_breakaway_only_for_ascent(self):
-        for polarity, up, down in [(-1, 0.28, -0.30), (1, -0.38, 0.20)]:
+    def test_manual_tilt_uses_calibrated_drive_in_both_polarities(self):
+        for polarity, up, down in [(-1, 0.28, -0.38), (1, -0.38, 0.20)]:
             self.control.tilt_direction = polarity
             self.control.jog('up')
             self.assertAlmostEqual(self.servos.tilt_speed, up)

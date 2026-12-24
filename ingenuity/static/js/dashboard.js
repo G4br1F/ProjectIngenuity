@@ -59,7 +59,15 @@ function report(data) {
     changed('tracking', 'Gimbal', tracking.mode + (tracking.target ? ' · ' + tracking.target.class : ''));
     changed('signal', 'Buzzer', data.signals?.sound);
     const manual = tracking.mode === 'IDLE' && (tracking.pan_speed || tracking.tilt_speed);
-    changed('manual', 'Gimbal', manual ? manualCommand(tracking) : '');
+    changed('manual', 'Gimbal', manual ? manualCommand(tracking) + ' · ' + Math.round(manual * 100) + '%' : '');
+    const pulse = tracking.last_correction;
+    if (pulse && changes.get('correction') !== pulse.id) {
+        changes.set('correction', pulse.id);
+        const commands = [];
+        if (pulse.pan_ms) commands.push('Pan ' + pulse.pan_pct + '% · ' + pulse.pan_ms + ' ms');
+        if (pulse.tilt_ms) commands.push('Tilt ' + pulse.tilt_pct + '% · ' + pulse.tilt_ms + ' ms');
+        if (commands.length) logEvent('Tracking', commands.join(' / '));
+    }
     changed('imu', 'Assetto', data.inclination?.online ? 'GY-521 online' : 'GY-521 offline');
     changed('low', 'Energia', data.signals?.low ? 'Batteria bassa' : '', true);
     changed('range', 'Sonar', drive.range_cm > 0 && drive.range_cm < 40 ? 'Ostacolo sotto i 40 cm' : '', true);

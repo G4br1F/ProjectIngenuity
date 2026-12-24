@@ -45,7 +45,7 @@ def test_confirmed_face_near_edge_prioritizes_pan_over_small_tilt(side):
     c._last_face_axis = 0  # ordinary alternation would pick tilt
     cam.batch = batch(3, 10.1, [target])
     c.step(10.105)
-    assert g.speed == ([.20, 0] if side < 0 else [-.34, 0])
+    assert g.speed == ([.20, 0] if side < 0 else [-.40, 0])
 
 
 def test_clipping_is_not_a_change_of_person_or_permission_to_match_any_box():
@@ -101,7 +101,7 @@ def test_edge_recovery_requires_matching_live_body(case):
     assert not any(g.speed)
 
 
-@pytest.mark.parametrize('y,seconds', [(210,.060),(330,.060),(75,.080),(465,.080)])
+@pytest.mark.parametrize('y,seconds', [(210,.040),(330,.040),(75,.060),(465,.060)])
 def test_tilt_travel_budget_depends_on_error(y, seconds):
     cam, g, _, c = setup()
     cam.batch = batch(2, 10, [face_target(y)])
@@ -112,7 +112,7 @@ def test_tilt_travel_budget_depends_on_error(y, seconds):
         c.step(stamp+.005)
         if g.speed[1]:
             break
-    assert g.speed[1] == (.20 if y<270 else -.30)
+    assert g.speed[1] == (.20 if y<270 else -.38)
     assert c._tilt_until == pytest.approx(stamp+.005+seconds)
     c.step(c._tilt_until+.001)
     assert not any(g.speed)
@@ -140,15 +140,15 @@ def test_tilt_does_not_move_on_prediction_during_dropout():
         assert not any(g.speed)
 
 
-@pytest.mark.parametrize('polarity,initial,steady', [(-1,-.40,-.34),(1,.26,.20)])
-def test_right_hold_gets_only_one_short_startup_step(polarity, initial, steady):
+@pytest.mark.parametrize('polarity,steady', [(-1,-.40),(1,.20)])
+def test_right_hold_maintains_drive_through_renewals(polarity, steady):
     _,g,_,c = setup(pan_direction=polarity)
     c.stop_tracking()
     c.hold_manual('right',10.3,first=True)
     assert c.snapshot()['manual_direction'] == 'right'
-    assert g.speed == pytest.approx([initial,0])
+    assert g.speed == pytest.approx([steady,0])
     c.step(10.055)
-    assert g.speed[0] == pytest.approx(initial)
+    assert g.speed[0] == pytest.approx(steady)
     c.step(10.061)
     assert g.speed[0] == steady
     c.clock = lambda: 10.1
@@ -208,8 +208,8 @@ def test_tilt_reversal_stays_short_even_far_from_center():
     for version,t in enumerate((10.4,10.5,10.6,10.7,10.8),4):
         cam.batch = batch(version,t,[face_target(470)])
         c.step(t+.005)
-    assert g.speed[1] == -.30
-    assert c._tilt_until == pytest.approx(10.865)
+    assert g.speed[1] == -.38
+    assert c._tilt_until == pytest.approx(10.845)
 
 
 def test_static_face_near_edge_can_recover_after_a_previous_reversal():
@@ -223,4 +223,4 @@ def test_static_face_near_edge_can_recover_after_a_previous_reversal():
         c.step(t+.005)
         if t < 10.5:
             assert not any(g.speed)
-    assert g.speed == [-.34,0]
+    assert g.speed == [-.40,0]
