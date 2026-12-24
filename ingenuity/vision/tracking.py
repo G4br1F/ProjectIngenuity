@@ -5,6 +5,22 @@ import threading
 import time
 
 
+def same_frame_edge(a, b, extent, *, vertical=False):
+    """Two overlapping body boxes cut off by the same side of the image."""
+    if vertical:
+        a = a[1], a[0], a[3], a[2]
+        b = b[1], b[0], b[3], b[2]
+    margin = .03*extent
+    if not (max(a[0], b[0]) <= margin or min(a[2], b[2]) >= extent-1-margin):
+        return False
+    overlap_x = min(a[2], b[2])-max(a[0], b[0])
+    overlap_y = min(a[3], b[3])-max(a[1], b[1])
+    widths = a[2]-a[0], b[2]-b[0]
+    heights = a[3]-a[1], b[3]-b[1]
+    return (min(widths) >= .20*max(widths) and overlap_x >= .75*min(widths)
+            and overlap_y >= .70*max(heights))
+
+
 class TrackingManager:
     def __init__(self, max_match_distance=180, stale_after=1.5, reacquire_for=3.0):
         self._lock = threading.RLock()
@@ -102,7 +118,16 @@ class TrackingManager:
                     old_area = max(1, (old_box[2]-old_box[0]) * (old_box[3]-old_box[1]))
                     area = max(1, (box[2]-box[0]) * (box[3]-box[1]))
                     if not 0.4 <= area / old_area <= 2.5:
-                        continue
+                        # Only a single, recently observed person can pass the
+                        # size gate by clipping at the same image boundary.
+                        if (item['class'] != 'person' or recovering or not 0 < elapsed <= .50
+                                or distance > self.max_distance
+                                or sum(o.get('class') == 'person' for o in batch['objects']) != 1):
+                            continue
+                        width, height = batch['size']
+                        if not (same_frame_edge(old_box, box, width)
+                                or same_frame_edge(old_box, box, height, vertical=True)):
+                            continue
                     intersection = (max(0, min(old_box[2], box[2])-max(old_box[0], box[0])) *
                                     max(0, min(old_box[3], box[3])-max(old_box[1], box[1])))
                     iou = intersection / max(1, old_area + area - intersection)

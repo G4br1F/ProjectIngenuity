@@ -333,7 +333,7 @@ def start_axes(x=480, y=100, enabled=True):
 
 
 @pytest.mark.parametrize('y,speed', [(100, .20), (440, -.30)])
-def test_tilt_runs_100ms_with_pan_centered(y, speed):
+def test_far_tilt_runs_80ms_with_pan_centered(y, speed):
     cam, g, tracker, c = start_axes(y=y)
     assert g.speed == [0, speed]
     c.step(10.131)
@@ -352,7 +352,7 @@ def test_pan_stops_at_own_deadline_while_tilt_continues():
     cam.batch = batch(4, 10.13, [obj(800, 100)])
     c.step(10.14)
     assert g.speed == [0, .20]
-    assert c._tilt_until == pytest.approx(10.18)
+    assert c._tilt_until == pytest.approx(10.16)
     c.step(10.181)
     assert g.speed == [0, 0]
 
@@ -422,7 +422,7 @@ def test_tilt_disabled_stays_stopped():
         assert g.speed == [0, 0]
 
 
-def test_tilt_cannot_start_when_image_expires_before_100ms():
+def test_tilt_cannot_start_when_image_expires_before_80ms():
     cam, g, tracker, c = setup(tilt_enabled=True)
     cam.batch = batch(2, 10, [obj(480, 100)])
     c.select(0, 2)

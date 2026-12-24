@@ -69,7 +69,7 @@ def test_diagonal_motion_has_distinct_deadlines_and_rejects_pre_settle_frames():
     assert control._tilt_until == tilt_end
     control.step(tilt_end+.001)
     assert gimbal.speed == [0, 0]
-    assert control._observe_after == pytest.approx(tilt_end+.101)
+    assert control._observe_after == pytest.approx(tilt_end+.181)
     for i in range(1, 5):
         camera.sample = tilt_end+i*.02, [720, 440]
         control.step(tilt_end+i*.02+.005)

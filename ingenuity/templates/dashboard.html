@@ -88,7 +88,7 @@
             {% endif %}
           {% endfor %}
         </div>
-        <h2>{{ icon('aim') }} Gimbal</h2>
+        <h2>{{ icon('aim') }} Gimbal <span id="jog-command" title="Comando di velocità del servo"></span></h2>
         <div class="gimbal-keys">
           {% for key, label in [('left','Sinistra'),('up','Su'),('down','Giù'),('right','Destra')] %}
             <button data-jog="{{ key }}" class="{{ key }}" aria-label="Gimbal {{ label }}" title="{{ label }}" disabled>{{ icon('arrow') }}</button>
@@ -122,6 +122,6 @@
   </aside>
 </main>
 <script src="/static/js/targets.js?v=8.4"></script>
-<script src="/static/js/dashboard.js?v=8.5"></script>
+<script src="/static/js/dashboard.js?v=8.6"></script>
 </body>
 </html>

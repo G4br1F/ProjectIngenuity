@@ -94,13 +94,17 @@ class FaceHistory:
                 left, top, right, bottom = old.face
                 dx = point[0] - (left+right)//2
                 dy = point[1] - (top+bottom)//2
-                shifted = (left+dx, top+dy, right+dx, bottom+dy)
+                # The matching pixels may still be visible when the outer
+                # face rectangle just crossed a frame boundary.
+                height, width = frame.shape[:2]
+                clipped = [max(0, left+dx), max(0, top+dy),
+                           min(width-1, right+dx), min(height-1, bottom+dy)]
                 if not (body[0] <= point[0] <= body[2] and
                         body[1] <= point[1] <= body[1]+0.72*(body[3]-body[1]) and
-                        0 <= shifted[0] < shifted[2] < frame.shape[1] and
-                        0 <= shifted[1] < shifted[3] < frame.shape[0]):
+                        clipped[2]-clipped[0] >= .60*(right-left) and
+                        clipped[3]-clipped[1] >= .60*(bottom-top)):
                     continue
-                person.update(aim_kind='face', face_source='visual', face_box=list(shifted),
+                person.update(aim_kind='face', face_source='visual', face_box=clipped,
                               aim_center=list(point), face_valid_until=old.stamp+self.BRIDGE_WINDOW)
                 old.bridged += 1
                 self.previous.append(old)

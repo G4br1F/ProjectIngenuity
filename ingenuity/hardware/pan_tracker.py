@@ -11,7 +11,7 @@ import os
 import threading
 import time
 from ingenuity.hardware.motion_feedback import DirectionReversal, MotionFeedback
-from ingenuity.vision.tracking import TrackingManager
+from ingenuity.vision.tracking import TrackingManager, same_frame_edge
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +26,11 @@ class PanTracker:
     MAX_PULSE_SECONDS = 0.035
     MIN_PULSE_SECONDS = 0.020
     SETTLE_SECONDS = 0.060
-    TILT_PULSE_SECONDS = 0.100
+    TILT_FINE_SECONDS = 0.060
+    TILT_FAR_SECONDS = 0.080
+    PAN_EDGE = 0.70
+    RIGHT_START_SECONDS = .060
+    RIGHT_START_EXTRA = .06  # 15 microseconds at the current PWM scale
     FACE_DEADBAND = 0.12
     FACE_SETTLE_SECONDS = 0.120
     OBSERVATION_MAX_AGE = 0.45
@@ -35,7 +39,6 @@ class PanTracker:
     FACE_TILT_SETTLE_SECONDS = 0.180
     COAST_MAX_AGE = 0.50
     MOTION_MAX_AGE = 0.16
-    MOVING_TILT_SETTLE_SECONDS = 0.10
 
     def __init__(self, camera, gimbal, tracker, *, autostart=True, clock=time.monotonic,
                  pan_direction=None, tilt_direction=None, tilt_enabled=None):
@@ -60,6 +63,8 @@ class PanTracker:
         self._pulse_until = 0.0
         self._observe_after = float("-inf")
         self._manual_until = None
+        self._manual_direction = None
+        self._pan_resume = None
         self._pulse_active = False
         self._settle = self.SETTLE_SECONDS
         self._needs_stop = False
@@ -68,6 +73,7 @@ class PanTracker:
         self._motion = MotionFeedback()
         self._reversals = self._face_reversals()
         self._coast_until = None
+        self._edge_hint = self._edge_version = None
         self._coasted = False
         self._centered = [True, True]
         self._speed = [0.0, 0.0]
@@ -88,12 +94,15 @@ class PanTracker:
         self._observation_data = None
         self._samples.clear()
         self._manual_until = None
+        self._manual_direction = None
+        self._pan_resume = None
         self._needs_stop = True
         self.gimbal.stop()
         self._needs_stop = False
         self._speed = [0.0, 0.0]
         self._pulse_active = False
         self._coast_until = None
+        self._edge_hint = self._edge_version = None
         self._motion.reset()
 
     def select(self, index, version):
@@ -133,6 +142,7 @@ class PanTracker:
             width, height = current['size']
             target = state['target']
             self._aim_kind = target.get('aim_kind', 'box')
+            self._remember_face(current, target)
             self._control_reason = None
             point = self._aim_point(target)
             if point is None:
@@ -163,8 +173,13 @@ class PanTracker:
             if direction == 'up':
                 # Extra breakaway torque against the camera load, for one bounded jog.
                 speed += math.copysign(0.08, speed)
+            if direction == 'right':
+                # One startup step per press, never repeated by heartbeats.
+                self._pan_resume = self.clock()+self.RIGHT_START_SECONDS, speed
+                speed += math.copysign(self.RIGHT_START_EXTRA, speed)
             self._needs_stop = True
             (self.gimbal.pan if axis == 0 else self.gimbal.tilt)(speed)
+            self._manual_direction = direction
             self._speed[axis] = speed
             self._manual_until = self.clock() + (0.035 if axis == 0 else 0.10)
             self._needs_stop = False
@@ -319,11 +334,9 @@ class PanTracker:
                 gain = max(0.0, min(1.0, outward))
                 return math.copysign(calibrated*(0.78+0.22*gain), desired)
             return math.copysign(calibrated*(1.0+0.14*max(-1.0, min(1.0, outward))), desired)
-        # Keep the measured tilt breakaway command and increase it modestly
-        # when the target is moving farther from the centre.
-        calibrated = 0.20 if desired > 0 else 0.30
-        gain = max(0.0, min(1.0, outward))
-        return math.copysign(calibrated+0.05*gain, desired)
+        # Automatic tilt uses the measured breakaway PWM without a speed
+        # boost. Vary travel time instead, especially when reversing.
+        return .20 if desired > 0 else -.30
 
     @staticmethod
     def _limit_error(filtered, raw):
@@ -348,7 +361,8 @@ class PanTracker:
         # already be outside the centre, with extra margin on reversal.
         threshold = .22 if reversing else (.125 if axis == 0 else .11)
         moving = abs(raw) >= threshold and self._motion.outward(axis, reversing=reversing)
-        if face and not reversal.observe(raw, stamp) and not moving:
+        at_edge = (axis == 0 and abs(raw) >= self.PAN_EDGE and now-stamp <= .25)
+        if face and not reversal.observe(raw, stamp, at_edge=at_edge) and not moving:
             return None, rate, False
         if self._approaching_center(raw, rate, deadband, now-stamp):
             return None, rate, False
@@ -362,9 +376,12 @@ class PanTracker:
             # can adjust pacing but cannot bypass confirmation or reversal.
             if self._last_face_axis is not None and stamp-self._observe_after < .35 and not reversing:
                 moving = moving or self._motion.continuing(axis)
-            if axis == 1 and reversing:
-                rate = 0.0  # calibrated tilt breakaway
-            if axis == 0 and moving and not reversing:
+            if at_edge and abs(stable) >= self.PAN_EDGE and raw*rate >= -.02:
+                # The clipped box may stop growing. At the side the gentle
+                # centre correction can be below the servo's breakaway PWM.
+                rate = math.copysign(1.0, raw)
+                moving = True
+            elif axis == 0 and moving and not reversing:
                 # Restore calibrated drive gradually as the offset grows.
                 gain = min(1.0, abs(raw)/.30)
                 rate = math.copysign(max(abs(rate), gain), raw)
@@ -384,6 +401,46 @@ class PanTracker:
             return 1 - self._last_face_axis
         return 1 if tilt >= pan else 0
 
+    def _remember_face(self, batch, target, x=None):
+        self._edge_hint = None
+        if (target.get('face_source') == 'detected' and target.get('aim_center')
+                and target.get('box') and target.get('class') == 'person'
+                and sum(o.get('class') == 'person' for o in batch['objects']) == 1):
+            error = 2*target['aim_center'][0]/batch['size'][0]-1
+            # A more recent video detail can already be back in the centre.
+            latest = error if x is None else 2*x/batch['size'][0]-1
+            if abs(error) >= self.PAN_EDGE and latest*error > 0 and abs(latest) >= self.PAN_EDGE:
+                self._edge_hint = (batch['captured_at'], error, target['box'])
+
+    def _recover_edge(self, batch, target, now):
+        """One short pan step using a still-visible body, never its height."""
+        hint, self._edge_hint = self._edge_hint, None
+        if hint is None or target.get('aim_kind') != 'face_missing' or not target.get('box'):
+            return
+        seen, previous, old_box = hint
+        stamp, width = batch['captured_at'], batch['size'][0]
+        horizontal = 2*target['center'][0]/width-1
+        if (stamp < self._observe_after or stamp <= seen or now+self.MIN_PULSE_SECONDS-seen > .55
+                or not 0 <= now-stamp <= .25 or abs(horizontal) < .55
+                or previous*horizontal <= 0 or self._reversals[0].last*horizontal < 0
+                or not same_frame_edge(old_box, target['box'], width)
+                or sum(o.get('class') == 'person' for o in batch['objects']) != 1):
+            return
+        self._edge_version = batch['version']
+        self._control_reason = 'face_edge'
+        self._start_pan_step(horizontal, now, gentle=False)
+
+    def _start_pan_step(self, error, now, *, gentle):
+        speed = self._command(error, 0, gentle=gentle)
+        if not speed:
+            return
+        self.gimbal.pan(speed)
+        self._speed[0] = speed
+        self._coast_until = now+self.MIN_PULSE_SECONDS
+        self._coasted = True
+        self.tracker.camera_moved(self._coast_until)
+        self._reversals[0].commanded(error)
+
     def _coast(self, state, size, now):
         prediction = state.get('prediction')
         if (self._coasted or not prediction or state['reason'] != 'target_missing'
@@ -398,29 +455,14 @@ class PanTracker:
         velocity = prediction['velocity']
         point = [a+p-c for a, p, c in zip(aim, center, target['center'])]
         error = [(value-limit/2)/(limit/2) for value, limit in zip(point, size)]
-        axes = [i for i in range(2) if (i == 0 or self.tilt_enabled)
-                and 0.28 <= abs(error[i]) <= 0.86
-                and math.copysign(1, error[i])*velocity[i]/size[i] >= 0.12]
-        if not axes or max(map(abs, error)) >= 0.95:
+        # No vertical motion on a lost target. The last body velocity
+        # cannot tell us whether the face is still above or below centre.
+        if (not .28 <= abs(error[0]) <= .86 or max(map(abs, error)) >= .95
+                or math.copysign(1, error[0])*velocity[0]/size[0] < .12
+                or self._reversals[0].last*error[0] < 0
+                or now+self.MIN_PULSE_SECONDS-prediction['observed_at'] > self.COAST_MAX_AGE):
             return
-        axis = max(axes, key=lambda i: abs(error[i]))
-        reversal = self._reversals[axis]
-        if reversal.last * error[axis] < 0:
-            return
-        duration = self.MIN_PULSE_SECONDS if axis == 0 else self.TILT_PULSE_SECONDS
-        if now+duration-prediction['observed_at'] > self.COAST_MAX_AGE:
-            return
-        speed = self._command(error[axis], axis, gentle=True)
-        if not speed:
-            return
-        command = self.gimbal.pan if axis == 0 else self.gimbal.tilt
-        command(speed)
-        self._speed[axis] = speed
-        self._coast_until = now+duration
-        self._coasted = True
-        # The old image-space forecast no longer describes this camera view.
-        self.tracker.camera_moved(self._coast_until)
-        reversal.commanded(error[axis])
+        self._start_pan_step(error[0], now, gentle=True)
 
     def _finish_coast(self, now):
         settle = self.FACE_TILT_SETTLE_SECONDS if self._speed[1] else self.FACE_SETTLE_SECONDS
@@ -447,6 +489,11 @@ class PanTracker:
             if self._manual_until is not None:
                 if now >= self._manual_until:
                     self._halt()
+                elif self._pan_resume is not None and now >= self._pan_resume[0]:
+                    _, speed = self._pan_resume
+                    self._pan_resume = None
+                    self.gimbal.pan(speed)
+                    self._speed[0] = speed
                 return
             if self.camera is None:
                 return
@@ -464,11 +511,15 @@ class PanTracker:
             width, height = batch['size']
             settle = self._settle
             if self._coast_until is not None:
-                if (state['mode'] == 'LOST' and state['reason'] == 'target_missing'
-                        and now < self._coast_until):
-                    return
+                if now < self._coast_until:
+                    if self._edge_version is not None:
+                        if state['mode'] == 'TRACKING' and batch['version'] == self._edge_version:
+                            return
+                    elif state['mode'] == 'LOST' and state['reason'] == 'target_missing':
+                        return
                 self._finish_coast(now)
             if state['mode'] != 'TRACKING':
+                self._edge_hint = None
                 self._observation_data = None
                 self._samples.clear()
                 if self._pulse_active:
@@ -510,6 +561,10 @@ class PanTracker:
                 self._control_reason = kind if point is None else None
                 if point is None:
                     self._last_stamp = max(self._last_stamp, batch['captured_at'])
+                    if kind == 'face_missing':
+                        self._recover_edge(batch, target, now)
+                    else:
+                        self._edge_hint = None
                 return
             self._control_reason = None
             face = kind == 'face'
@@ -518,6 +573,7 @@ class PanTracker:
             stamp, (x, y) = self._observation(batch, target, point, now)
             if (stamp > self._last_stamp and stamp >= self._observe_after
                     and 0 <= now-stamp <= self.OBSERVATION_MAX_AGE):
+                self._remember_face(batch, target, x)
                 self._samples.append((now, stamp > batch['captured_at']))
                 self._observation_data = (stamp, round(x-width/2), round(y-height/2))
             error = (x-width/2)/(width/2)
@@ -533,7 +589,11 @@ class PanTracker:
                         continue
                     crossed = stamp >= self._last_stamp and raw * initial < 0
                     centered = stamp >= self._last_stamp and abs(raw) <= deadband
-                    if now >= until or centered or crossed:
+                    # Brake while there is still room to coast mechanically.
+                    # Only a genuinely new frame taken during this pulse counts.
+                    closing = (axis == 1 and stamp > max(self._pulse_started, self._last_stamp)
+                               and abs(raw) < min(.30, .50*abs(initial)))
+                    if now >= until or centered or crossed or closing:
                         command = self.gimbal.pan if axis == 0 else self.gimbal.tilt
                         command(0.0)
                         self._speed[axis] = 0.0
@@ -564,6 +624,9 @@ class PanTracker:
                 0, error, stable_error, pan_rate, stamp, now, face, pan_deadband)
             stable_tilt, tilt_rate, moving_tilt = self._axis_feedback(
                 1, tilt_error, stable_tilt, tilt_rate, stamp, now, face, tilt_deadband)
+            # Do not let a small tilt pulse delay pan confirmation at a side.
+            if face and abs(error) >= self.PAN_EDGE and abs(tilt_error) < .60:
+                stable_tilt = None
             if (face and stable_error is not None and stable_tilt is not None
                     and not (moving_pan and moving_tilt)):
                 if self._face_axis(stable_error, stable_tilt) == 0:
@@ -589,7 +652,9 @@ class PanTracker:
             if (pan and self._last_pan_sign == (1 if pan > 0 else -1)
                     and abs(error) < 0.25 and abs(error) < 0.7 * abs(self._pulse_error)):
                 duration = self.MIN_PULSE_SECONDS
-            tilt_duration = self.TILT_PULSE_SECONDS
+            reversing_tilt = face and self._reversals[1].last*tilt_error < 0
+            far = abs(tilt_error) >= .55 and not reversing_tilt and target.get('face_source') != 'visual'
+            tilt_duration = self.TILT_FAR_SECONDS if far else self.TILT_FINE_SECONDS
             sign = 1 if pan > 0 else -1 if pan < 0 else 0
             if sign and self._last_pan_sign and sign != self._last_pan_sign:
                 duration = self.MIN_PULSE_SECONDS
@@ -620,9 +685,10 @@ class PanTracker:
                         settle = self.FACE_SETTLE_SECONDS
                 if tilt:
                     self._reversals[1].commanded(tilt_error)
-                    settle = self.MOVING_TILT_SETTLE_SECONDS if moving_tilt else self.FACE_TILT_SETTLE_SECONDS
+                    settle = self.FACE_TILT_SETTLE_SECONDS
             self._settle = settle
             self.tracker.camera_moved(now+required+settle)
+            self._pulse_started = now
             self._pulse_until = now + duration
             self._tilt_until = now + tilt_duration
             self._tilt_error = tilt_error
@@ -638,6 +704,13 @@ class PanTracker:
     def _next_wait(self):
         """Do not add another full poll interval just before a pulse ends."""
         with self._lock:
+            if self._manual_until is not None:
+                end = self._manual_until
+                if self._pan_resume is not None:
+                    end = min(end, self._pan_resume[0])
+                return min(self.PERIOD, max(0.0, end-self.clock()))
+            if self._coast_until is not None:
+                return min(self.PERIOD, max(0.0, self._coast_until-self.clock()))
             if not self._pulse_active:
                 return self.PERIOD
             deadline = min(self._pulse_until if self._speed[0] else math.inf,
@@ -677,6 +750,7 @@ class PanTracker:
                     observation = {'dx_px': dx, 'dy_px': dy, 'age_ms': round(age * 1000)}
             return {**self.tracker.snapshot(), 'actuation': 'enabled', 'observation': observation,
                     'samples_1s': len(recent), 'detail_samples_1s': sum(recent),
+                    'manual_direction': self._manual_direction,
                     'pan_speed': self._speed[0], 'tilt_speed': self._speed[1],
                     'tilt_enabled': self.tilt_enabled, 'error': self._error,
                     'aim_kind': self._aim_kind, 'control_reason': self._control_reason}

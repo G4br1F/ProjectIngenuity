@@ -93,7 +93,7 @@ class DirectionReversal:
         self.opposing = None
         self.center_since = None
 
-    def observe(self, error, stamp):
+    def observe(self, error, stamp, *, at_edge=False):
         magnitude = abs(error)
         if magnitude <= self.centered_at:
             self.opposing = None
@@ -116,7 +116,8 @@ class DirectionReversal:
             return False
         start, first_error = self.opposing
         growing = magnitude >= first_error+0.10
-        return stamp-start >= 0.34 and (growing or not self.reversed)
+        # The face may stop at the edge with no room to move farther.
+        return stamp-start >= 0.34 and (growing or not self.reversed or at_edge)
 
     def other_axis_moved(self):
         # Centre dwell requires a still camera. Preserve only the timestamp

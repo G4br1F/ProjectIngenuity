@@ -41,6 +41,10 @@ function message(text) {
     setText('tracking-message', text);
     changed('message', 'Sistema', text);
 }
+const jogNames = {left: 'Pan sinistra', right: 'Pan destra', up: 'Tilt su', down: 'Tilt giù'};
+function manualCommand(tracking) {
+    return jogNames[tracking.manual_direction] || (tracking.pan_speed ? 'Pan manuale' : 'Tilt manuale');
+}
 function report(data) {
     const camera = data.camera_data;
     const drive = data.drive;
@@ -55,7 +59,7 @@ function report(data) {
     changed('tracking', 'Gimbal', tracking.mode + (tracking.target ? ' · ' + tracking.target.class : ''));
     changed('signal', 'Buzzer', data.signals?.sound);
     const manual = tracking.mode === 'IDLE' && (tracking.pan_speed || tracking.tilt_speed);
-    changed('manual', 'Gimbal', manual ? (tracking.pan_speed ? 'Pan manuale' : 'Tilt manuale') : '');
+    changed('manual', 'Gimbal', manual ? manualCommand(tracking) : '');
     changed('imu', 'Assetto', data.inclination?.online ? 'GY-521 online' : 'GY-521 offline');
     changed('low', 'Energia', data.signals?.low ? 'Batteria bassa' : '', true);
     changed('range', 'Sonar', drive.range_cm > 0 && drive.range_cm < 40 ? 'Ostacolo sotto i 40 cm' : '', true);
@@ -338,6 +342,7 @@ function updateDashboard(data) {
     setText('tracking-status', tracking.mode ?? 'IDLE');
     if (tracking.mode === 'TRACKING' && !tracking.reason && !tracking.error && !camera.ai_error && !camera.camera_error) {
         message(camera.face_error ? 'Rilevamento volto non disponibile: ' + camera.face_error
+            : tracking.control_reason === 'face_edge' ? 'Volto al bordo · recupero orizzontale'
             : tracking.control_reason === 'face_missing' ? 'Volto non visibile: movimento sospeso'
             : tracking.control_reason === 'face_ambiguous' ? 'Volto ambiguo: movimento sospeso'
             : tracking.control_reason === 'face_pending' ? 'Verifica del volto in corso'
@@ -515,7 +520,10 @@ function instrumentStatus(data) {
     const manual = !stopped && !auto && !switching && data.tracking?.actuation === 'enabled' && data.tracking.mode === 'IDLE';
     document.querySelectorAll('[data-jog]').forEach(button => { button.disabled = !manual; });
     const tracking = data?.tracking;
-    setText('jog-state', manual ? 'Tieni premuto per muovere'
+    const speed = tracking?.pan_speed || tracking?.tilt_speed;
+    setText('jog-command', manual && speed ? (speed > 0 ? '+' : '') + Math.round(speed * 100) + '%' : '');
+    setText('jog-state', manual && speed ? manualCommand(tracking)
+        : manual ? 'Tieni premuto per muovere'
         : tracking && tracking.mode !== 'IDLE' ? 'Ferma il tracking per comandare la gimbal'
         : 'Controllo manuale indisponibile');
     byId('power-off').disabled = Boolean(stopped);

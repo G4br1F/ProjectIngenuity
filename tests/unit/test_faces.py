@@ -144,7 +144,7 @@ def test_face_uses_shorter_pan_and_calibrated_tilt_pulse(point, expected):
     if expected[0]:
         assert 0.020 <= control._pulse_until-10.08 <= 0.026
     else:
-        assert control._tilt_until-10.08 == pytest.approx(.100)
+        assert control._tilt_until-10.08 == pytest.approx(.080)
 
 
 def test_face_brakes_inside_wider_center_and_waits_for_post_motion_frame():
@@ -204,7 +204,7 @@ def test_stationary_pan_overshoot_does_not_repeat_after_reversal():
     assert gimbal.speed[0] < 0
 
 
-def test_tilt_tracks_rising_face_at_calibrated_duration_and_variable_speed():
+def test_tilt_tracks_rising_face_without_extra_boost():
     cam, gimbal, _, control = setup(tilt_enabled=True)
     cam.batch = batch(2, 10, [face_target(270)])
     control.select(0, 2)
@@ -214,8 +214,8 @@ def test_tilt_tracks_rising_face_at_calibrated_duration_and_variable_speed():
     cam.batch = batch(4, 10.20, [face_target(185)])
     control.step(10.21)
     assert gimbal.speed[0] == 0
-    assert .20 < gimbal.speed[1] <= .25
-    assert control._tilt_until == pytest.approx(10.31)
+    assert gimbal.speed[1] == .20
+    assert control._tilt_until == pytest.approx(10.27)
 
 
 def test_horizontal_speed_increases_when_face_moves_away():
@@ -249,7 +249,7 @@ def test_stationary_tilt_overshoot_does_not_repeat_after_reversal_and_dropouts()
     assert gimbal.speed == [0, .20]
     control.step(10.18)
 
-    # A small overshoot does not justify another 100 ms correction.
+    # A small overshoot does not justify another correction.
     for version, stamp in enumerate((10.37, 10.47, 10.57, 10.67, 10.77), 4):
         publish(version, stamp, 310)
         assert gimbal.speed == [0, 0]
