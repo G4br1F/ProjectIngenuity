@@ -1,4 +1,5 @@
 import math
+import os
 import unittest
 from unittest.mock import patch
 
@@ -32,20 +33,21 @@ class Servos:
 
 
 class Tests(unittest.TestCase):
-    def test_inclination_zero_sign_and_stale(self):
-        imu = Inclinometer()
+    def test_inclination_default_swap_zero_sign_and_stale(self):
+        with patch.dict(os.environ, {'IMU_X_DIRECTION': 'forward'}):
+            os.environ.pop('IMU_SWAP_AXES', None)
+            imu = Inclinometer()
         with patch('ingenuity.hardware.inclinometer.time.monotonic', return_value=10):
             imu.update((0, 4.9, 4.9*math.sqrt(3)), 10)
-            self.assertEqual(imu.snapshot()['roll'], 30)
+            self.assertEqual(imu.snapshot(), {'online': True, 'roll': 0, 'pitch': 30})
             imu.zero()
-            self.assertEqual(imu.snapshot()['roll'], 0)
+            self.assertEqual(imu.snapshot(), {'online': True, 'roll': 0, 'pitch': 0})
         with patch('ingenuity.hardware.inclinometer.time.monotonic', return_value=12):
             self.assertFalse(imu.snapshot()['online'])
             with self.assertRaises(ValueError):
                 imu.zero()
             imu.update((4.9, 0, 4.9*math.sqrt(3)), 12)
-            self.assertEqual(imu.snapshot()['pitch'], 30)
-            self.assertEqual(imu.snapshot()['roll'], -30)
+            self.assertEqual(imu.snapshot(), {'online': True, 'roll': 30, 'pitch': -30})
 
     def setUp(self):
         self.camera, self.servos = Camera(), Servos()

@@ -313,6 +313,9 @@ function updateDashboard(data) {
     const obs = tracking.observation;
     setText('aim-offset', obs ? obs.dx_px + ' / ' + obs.dy_px + ' px' : '—');
     setText('aim-age', obs ? obs.age_ms + ' ms' : '—');
+    const trackingActive = tracking.mode === 'TRACKING';
+    setText('aim-samples', trackingActive ? String(tracking.samples_1s ?? '—') : '—');
+    setText('aim-detail', trackingActive ? String(tracking.detail_samples_1s ?? '—') : '—');
     setText('face-detector', camera.face_enabled ? camera.face_detector : 'Disattivato');
     setText('stream-state', videoFailed || !camera.online ? 'Offline' : 'Live · ' + Number(camera.fps ?? 0).toFixed(1) + ' FPS');
     setText('disk', data.disk + '%');

@@ -12,6 +12,7 @@ class Inclinometer:
         if self._mount not in ('forward', 'right', 'left'):
             logging.getLogger(__name__).warning('IMU_X_DIRECTION non valida, uso forward')
             self._mount = 'forward'
+        self._swap_axes = os.getenv('IMU_SWAP_AXES', '1').strip() == '1'
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -64,8 +65,12 @@ class Inclinometer:
                 return {'online': False, 'roll': None, 'pitch': None}
             roll, pitch = self._angles()
             roll = (roll - self._roll_zero + 180) % 360 - 180
-            return {'online': True, 'roll': round(roll, 1),
-                    'pitch': round(pitch-self._pitch_zero, 1)}
+            pitch -= self._pitch_zero
+            # Map the two readings once, after mount compensation and zeroing.
+            # The dashboard and API both use this mapping, with no sign flip.
+            if self._swap_axes:
+                roll, pitch = pitch, roll
+            return {'online': True, 'roll': round(roll, 1), 'pitch': round(pitch, 1)}
 
     def _run(self):
         try:

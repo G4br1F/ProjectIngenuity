@@ -44,7 +44,7 @@
       ('Navigazione', [('Batteria','voltage'),('Trazione','drive-mode'),('Ruote','motors-status'),('Angolo pan','pan-angle'),('Comando pan','pan-speed'),('Comando tilt','tilt-speed')]),
       ('Encoder ruote', [('M1','rpm-1'),('M2','rpm-2'),('M3','rpm-3'),('M4','rpm-4')]),
       ('Raspberry Pi', [('Temperatura','temperature-value'),('CPU','cpu-value'),('RAM','ram-value'),('Disco','disk'),('Uptime','uptime-value'),('Host','hostname'),('IP','network-ip')]),
-      ('Visione', [('Camera','camera-status'),('Video','video-fps'),('IA','ai-status'),('Inferenza','ai-inference-fps'),('Volti','face-detector'),('Rilevati','ai-objects'),('Tracking','tracking-status'),('Bersaglio','target-name'),('Scarto X / Y','aim-offset'),('Età misura','aim-age')])
+      ('Visione', [('Camera','camera-status'),('Video','video-fps'),('IA','ai-status'),('Inferenza','ai-inference-fps'),('Volti','face-detector'),('Rilevati','ai-objects'),('Tracking','tracking-status'),('Bersaglio','target-name'),('Scarto X / Y','aim-offset'),('Età misura','aim-age'),('Misure/s','aim-samples'),('Dal video','aim-detail')])
     ] %}
       <section><h3>{{ title }}</h3>
         <dl>{% for label, id in items %}<div><dt>{{ label }}</dt><dd id="{{ id }}">—</dd></div>{% endfor %}</dl>
@@ -122,6 +122,6 @@
   </aside>
 </main>
 <script src="/static/js/targets.js?v=8.4"></script>
-<script src="/static/js/dashboard.js?v=8.4"></script>
+<script src="/static/js/dashboard.js?v=8.5"></script>
 </body>
 </html>

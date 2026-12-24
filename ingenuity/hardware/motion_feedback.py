@@ -5,13 +5,19 @@ import math
 
 class MotionFeedback:
     def __init__(self):
+        self.history = deque(maxlen=12)
         self.reset()
 
     def reset(self):
+        self.history.clear()
+        self.current = False
         self.sample = None
         self.velocity = (0.0, 0.0)
 
-    def update(self, stamp, point):
+    def update(self, stamp, point, *, confirmed=True):
+        self.current = False
+        if not confirmed:
+            self.history.clear()
         if self.sample is not None:
             previous_stamp, previous = self.sample
             elapsed = stamp-previous_stamp
@@ -23,8 +29,55 @@ class MotionFeedback:
                 self.velocity = tuple(0.65*a+0.35*b for a, b in zip(rate, self.velocity))
             else:
                 self.velocity = (0.0, 0.0)
+        if confirmed:
+            self.history.append((stamp, point))
+            self.current = True
         self.sample = (stamp, point)
         return self.velocity
+
+    def outward(self, axis, *, reversing=False):
+        """Check for several real advances away from the centre.
+
+        Using elapsed time instead of a fixed three-frame window gives fast
+        camera frames time to show motion without counting a single jump.
+        """
+        if not self.current or len(self.history) < 3:
+            return False
+        frames = reversed(self.history)
+        end, latest = next(frames)
+        sign = math.copysign(1, latest[axis])
+        previous = end
+        current = abs(latest[axis])
+        # Small offsets need a longer trend to distinguish drift from noise.
+        near = current < .20
+        advances = 0
+        largest = 0.0
+        for stamp, point in frames:
+            span = end - stamp
+            if span > .60 or previous-stamp > .30:
+                break
+            value = sign*point[axis]
+            step = current-value
+            if step < -.012 or (previous == end and step < .008):
+                break
+            largest = max(largest, step)
+            if step >= .018:
+                advances += 1
+            distance = abs(latest[axis])-value
+            if (span >= (.18 if near else .09) and advances >= (3 if near else 2)
+                    and largest <= .65*distance
+                    and distance >= max(.30*span, .12 if near or reversing else .09)):
+                return True
+            previous, current = stamp, value
+        return False
+
+    def continuing(self, axis):
+        """Only for timing a correction already confirmed by the filters."""
+        if not self.current or len(self.history) < 2:
+            return False
+        (start, a), (end, b) = self.history[-2], self.history[-1]
+        return (end-start <= .15 and a[axis]*b[axis] > 0
+                and abs(b[axis])-abs(a[axis]) >= max(.015, .30*(end-start)))
 
 
 class DirectionReversal:
@@ -39,24 +92,6 @@ class DirectionReversal:
     def reset_evidence(self):
         self.opposing = None
         self.center_since = None
-        self._crossing = deque(maxlen=3)
-
-    def crossing_center(self, error, stamp, *, confirmed):
-        """Evidence for a real change of direction after the gimbal settled."""
-        if not confirmed:
-            self._crossing.clear()
-            return False
-        self._crossing.append((stamp, error))
-        if len(self._crossing) != 3 or self.last * error >= 0:
-            return False
-        (start, first), (middle, second), _ = self._crossing
-        side = math.copysign(1, error)
-        return (abs(first) <= self.centered_at + .08
-                and abs(error) >= max(.25, self.reverse_at)
-                and .09 <= stamp-start <= .65
-                and 0 < middle-start <= .35 and 0 < stamp-middle <= .35
-                and (second-first)*side >= .04 and (error-second)*side >= .04
-                and (error-first)*side >= .16)
 
     def observe(self, error, stamp):
         magnitude = abs(error)
@@ -82,6 +117,11 @@ class DirectionReversal:
         start, first_error = self.opposing
         growing = magnitude >= first_error+0.10
         return stamp-start >= 0.34 and (growing or not self.reversed)
+
+    def other_axis_moved(self):
+        # Centre dwell requires a still camera. Preserve only the timestamp
+        # of an opposing offset; new post-settle samples must confirm it.
+        self.center_since = None
 
     def commanded(self, error):
         side = int(math.copysign(1, error))

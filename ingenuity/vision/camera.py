@@ -122,6 +122,16 @@ class Camera:
             lux = None
         self.light_sample = (now, lux)
 
+    @staticmethod
+    def _overlay_position(box, point, request, update):
+        """Translate just the matched box for display. Keep the detection immutable."""
+        center = tuple(point)
+        if update is None or request is None or request[3] != tuple(box) or request[4] != center:
+            return box, center
+        dx, dy = update[0]-center[0], update[1]-center[1]
+        left, top, right, bottom = box
+        return (left+dx, top+dy, right+dx, bottom+dy), update
+
     def _capture_loop(self):
         previous = None
         active_request = matcher = None
@@ -147,7 +157,7 @@ class Camera:
                         matcher = None
                         if request is not None:
                             _, anchor, _, box, point = request
-                            matcher = DetailMatch(anchor, box, point)
+                            matcher = DetailMatch(anchor, box, point, allow_scale=True)
                     update = matcher.locate(frame, captured-request[2]) if matcher else None
                 except self.cv2.error:
                     log.exception('Confronto visivo sospeso fino alla prossima detection')
@@ -156,16 +166,20 @@ class Camera:
                     with self._condition:
                         if request is self._detail_request:
                             self._detail_result = (captured, update) if update is not None else None
+                        else:
+                            update = None
                 previous = captured
                 stamp = batch['captured_at']
                 if stamp is not None and captured-stamp <= self.STALE_AFTER:
                     for detection in batch['objects']:
-                        x1, y1, x2, y2 = detection['box']
+                        (x1, y1, x2, y2), _ = self._overlay_position(
+                            detection['box'], detection['center'], request, update)
                         self.cv2.rectangle(frame, (x1,y1), (x2,y2), (0,255,0), 2)
                         if 'face_box' in detection and captured < detection.get('face_valid_until', math.inf):
-                            fx1, fy1, fx2, fy2 = detection['face_box']
+                            (fx1, fy1, fx2, fy2), aim = self._overlay_position(
+                                detection['face_box'], detection['aim_center'], request, update)
                             self.cv2.rectangle(frame, (fx1,fy1), (fx2,fy2), (255,255,0), 2)
-                            self.cv2.drawMarker(frame, tuple(detection['aim_center']), (255,255,0))
+                            self.cv2.drawMarker(frame, aim, (255,255,0))
                         self.cv2.putText(frame, detection['class'], (x1,max(20,y1-8)),
                                          self.cv2.FONT_HERSHEY_SIMPLEX, .5, (0,255,0), 1)
                 self.cv2.drawMarker(frame, (frame.shape[1]//2,frame.shape[0]//2), (0,255,255))
